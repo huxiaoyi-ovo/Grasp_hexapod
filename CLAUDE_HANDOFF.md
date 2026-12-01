@@ -616,3 +616,10 @@
 - hw_calibrate prints the full guide; joystick LB = approach test, hold START 2 s = full mission, B cancels.
 - Load: AprilTag on raw image_raw (no image_proc chain); target_3d is event-driven; optional sparse_depth_align (default off, A/B on the robot with tests/resource_profile.py, which now covers all full_mission nodes).
 - The main checkout /home/artrc/Grasp_hexapod sits on a stale detached ca59b7f with duplicate uncommitted edits; point reviewers at grasp_wt_test (branch test).
+
+## 2026-12-01 Claude Code（Sol）：清理本地分支与签出（无代码改动）
+- 本机只保留一个签出：`/home/artrc/Grasp_hexapod`，在 `test` 分支（= origin/test `2b37616`）。`/home/artrc/grasp_wt_test` worktree 已删除（只剩编译产物，无未提交改动）；主目录需重新 catkin 编译。
+- 删除本地分支：main、codex/*（7 个）、preserve/front-climb-sync-20260925。唯一没有进入 test 的提交是 `6585c6b`（2026-09-23 C2 RM 提速证据，已被 v16 攀爬取代）；需要时在 gc 之前可用 `git branch <名> 6585c6b` 找回。
+- 删除远端已合并的分支：docs/use-grasp-release-build、fix/document-noetic-build-environment、fix/portable-golden-replay-benchmark、fix/validate-binary-stl-preview（提交与 test 中的 patch 等价）。远端 main（GitHub 默认分支）保留。
+- 主目录原 detached `ca59b7f` 上的未提交改动（YOLO depth_median、max_input_age、交接记录）都已在 test 中；备份：`/home/artrc/grasp_sync_backups/detached_ca59b7f_wip_20261201.patch`。
+- 未跟踪、未入库的文件原样保留：`.github/workflows/ci.yml`、`src/grasp_hexapod_control/test/test_gait_param_parity.py`。

@@ -623,3 +623,10 @@
 - 删除远端已合并的分支：docs/use-grasp-release-build、fix/document-noetic-build-environment、fix/portable-golden-replay-benchmark、fix/validate-binary-stl-preview（提交与 test 中的 patch 等价）。远端 main（GitHub 默认分支）保留。
 - 主目录原 detached `ca59b7f` 上的未提交改动（YOLO depth_median、max_input_age、交接记录）都已在 test 中；备份：`/home/artrc/grasp_sync_backups/detached_ca59b7f_wip_20261201.patch`。
 - 未跟踪、未入库的文件原样保留：`.github/workflows/ci.yml`、`src/grasp_hexapod_control/test/test_gait_param_parity.py`。
+
+## 2026-12-01 Claude Code（Sol）：v16.7 攀爬全程 18 关节力矩测量（仿真诊断，无仓库代码改动）
+- 包装脚本与结果在 `/home/artrc/grasp_sync_backups/joint_torque_20261201/`（`torque_sim.py` 代理 gym 调用记录每个物理步；`analyze2.py` 出图）。用法：`TORQUE_OUT=x.npz [EFFORT_OVERRIDE=10] python3 torque_sim.py --headless --climb-start --climb-config <cfg> --climb-speed 1 --climb-joint-speed 1.2`。
+- 读数方法结论：Isaac `get_actor_dof_forces`（开了 DOF force sensor）与准静态 J^T F 不相关（r≈0、RMS 0.02 N·m），不能当关节力矩；`get_env_rigid_contact_forces` 在小蓝三角网格上失真（终态静止时竖直合力 ≈2mg，三只足为 0），J^T F 只在地面阶段可用。采用 PD 驱动律读数 clamp(Kp(target−q)−Kd·q̇, effort)，按 30 Hz 平均。
+- 仿真膝/踝在站立时有 240 Hz 级抖动（速度标准差 1.3–1.6 rad/s），单步峰值不代表持续负载。
+- 结果（URDF 原值与 effort 放到 10 N·m 两组都 DONE；后者终点机身误差 61 mm 超过 50 mm 门）：瓶颈是后腿踝关节。lb_ankle 需求 30 Hz 峰值 3.22 N·m（C12），p95 1.75 N·m；rb_ankle p95 1.55 N·m；两者超过 1.2 的时间占比约 15%，原值组饱和 12–15%。其余关节 30 Hz 峰值 0.9–1.6 N·m。LX-15D 标称堵转 17 kg·cm ≈ 1.67 N·m @7.4 V。
+- URDF 参数尚未和实机对齐（base 3.0 kg 为整数假定、总重 4.482 kg；effort 1.2、Kp 100/Kd 0.8 未标定）。用户要求先核对参数再测，本轮属于抢跑，对齐后需要重跑。

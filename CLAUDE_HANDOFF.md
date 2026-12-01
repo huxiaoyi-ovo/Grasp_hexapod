@@ -631,3 +631,31 @@
 - 结果（URDF 原值与 effort 放到 10 N·m 两组都 DONE；后者终点机身误差 61 mm 超过 50 mm 门）：瓶颈是后腿踝关节。lb_ankle 需求 30 Hz 峰值 3.22 N·m（C12），p95 1.75 N·m；rb_ankle p95 1.55 N·m；两者超过 1.2 的时间占比约 15%，原值组饱和 12–15%。其余关节 30 Hz 峰值 0.9–1.6 N·m。LX-15D 标称堵转 17 kg·cm ≈ 1.67 N·m @7.4 V。
 - URDF 参数尚未和实机对齐（base 3.0 kg 为整数假定、总重 4.482 kg；effort 1.2、Kp 100/Kd 0.8 未标定）。用户要求先核对参数再测，本轮属于抢跑，对齐后需要重跑。
 - 追加（同日）：固定机身、腿悬空的重力对照实验（`gravity_check*.py`，同一套 PhysX 设置）。解析重力矩 lf_knee 0.131 N·m；`get_actor_dof_forces` 与 `acquire_dof_force_tensor` 在位置驱动下都读 0；PD 公式读数只有解析值的 0.50–0.73 倍（静止时速度读数有恒定偏置；Kd=0 时仍是 0.78–0.88 倍，Kp 换成 1000 也一样）。结论：上面的攀爬力矩数字偏小、不可靠，只能看相对大小（后腿踝最大）。可靠做法待定：改用 DOF_MODE_EFFORT，自己算 PD 并施加，先用悬空实验对上解析值；等用户对齐参数后再跑。
+
+## 2026-12-01 Antigravity 会话：放宽步行髋偏航安全扇区至分腿 40°/32° 并将步行最高速度提升至 0.20 m/s
+
+- 基线：`test` @ `08d9c49`（本地未提交，供用户与 Claude Code 审阅后统一提交）。
+- 动机与设计依据：
+  - 原在线工作空间在 `control.py` / `control.cpp` 将 6 条腿统一压在对称的 `±30°`，而 `Q_STAND` 使 4 条前后腿预先向外偏置了 `±10°`（实际朝靠近中腿的外侧只剩 `20°` 余量），导致 `0.14 m/s` 满速斜走/原地转向即触发硬投影；中腿在满速步行下最多仅到 `~21°`（URDF 限位 `±40°`）。
+  - 胶囊自碰撞离线扫描确认：在 `Q_STAND` 半径（`125 mm`）下相邻两腿同时对向摆动的碰撞临界为每腿 `41.5°`（合计 `83.0°`）。
+  - 按用户确认（1. 放宽工作空间投影边界；2. 最高速度改到 `0.20 m/s`；3. 写入交接），保持 `workspace_bounds.csv` 的 `z`/`ρ` 边界与投影兜底机制不变，也不动 `Q_STAND`、`Q_CLIMB_PREP`、攀爬（`CLIMB`）和对接（`DOCK`）。
+- 修改文件（Python 与 C++ 严格同步，`grasp_hexapod_servo` 只读未动）：
+  - `src/grasp_hexapod_control/scripts/control.py` & `src/grasp_hexapod_control/src/control.cpp`：移除 `WORKSPACE_BETA_LIMIT` / `kWorkspaceBetaLimit`（`±30°`），改为按 `LEG_NAMES`（`lb, lf, lm, rb, rf, rm`）的分腿上下限：`LOWER = [-40°, -32°, -32°, -32°, -40°, -32°]`、`UPPER = [32°, 40°, 32°, 40°, 32°, 32°]`。最坏相邻对向和 `40°+32°=72°`（前后与中腿）和 `32°+32°=64°`（左右前后腿），均小于 `83.0°` 碰撞阈值，中腿距 URDF `±40°` 留 `8°` 余量。
+  - `src/grasp_hexapod_control/scripts/approach_mode.py` & `src/grasp_hexapod_control/include/grasp_hexapod_control_cpp/approach_mode.h`：`max_foot_planar_speed` / `max_foot_planar_speed_` 从 `0.14` 改为 `0.20`（`phase_duration=0.50 s`、`step_height=0.040 m`、`swing_joint_speed_limit=3.0 rad/s` 不变），并更新相关注释。
+  - `src/grasp_hexapod_control/test/test_real_mode_routing.py`：同步更新 3 个步行回归测试门槛（`max_foot_planar_speed == 0.20`、`maximum_joint_speed <= 3.85`、切换步长 `<= 0.0165`、84 帧见证 `<= 0.027` / 关节余量 `>= 0.18`），在参数化用例中追加 `(0.0, 0.20, 0, 0)` 与 `(0.20, 0, 0, 0)`，并新增 `test_asymmetric_workspace_beta_limits_and_projection`（验证分腿边界、投影以及 `0.14 m/s` 斜走/原地转向 0 投影）。
+  - `src/grasp_hexapod_control/test/golden_control_trajectories.json`：运行 `export_golden_control.py` 重导；`reset_then_walk` 因测试输入预算 `0.1433 m/s` 不再被 `0.14` 截断而改变（`max|dq|=1.446e-02`）；`climb_left` / `climb_front_direct` 仅本机浮点末位差（`max|dq| ≤ 6.735e-15 rad`、`max|df| ≤ 2.220e-16 m`）。
+  - `HANDOFF.md` & `CLAUDE_HANDOFF.md`：同步记录本批改动与交接说明。
+- 实际运行的验证：
+  - `python3 -m py_compile src/grasp_hexapod_control/scripts/control.py src/grasp_hexapod_control/scripts/approach_mode.py`：PASS。
+  - `python3 -m pytest -q src/grasp_hexapod_control/test/test_gait_param_parity.py src/grasp_hexapod_control/test/test_climb_prep.py src/grasp_hexapod_control/test/test_approach_navigation.py`：21 passed。
+  - `python3 -m pytest -v src/grasp_hexapod_control/test/test_real_mode_routing.py -k "walk or workspace or stand or joint_space or approach"`：22 passed；`test_real_mode_routing.py -k "84_frame"`：1 passed。（注：全量跑 `test_real_mode_routing.py` 为 125 passed / 9 failed，9 项失败均为与本批无关的既有历史问题：`run_real.launch` 的 `enable_link_collision_check`、旧 `climb_compact.json` 阶段名/镜像/persistence 断言、`run_sim.py` 缺 `isaacgym`）。
+  - `bash src/grasp_hexapod_control/test/build_golden_tests.sh /tmp/golden_build` + 三个金标二进制：`test_kinematics_golden` 1/1 PASS、`test_golden_trajectory` 9/9 PASS（`ResetAndWalkMatchPython`、`ClimbLeftMatchesPython`、`ClimbFrontDirectMatchesPython` 等 `< 1e-6`）、`test_golden_config` 7/7 PASS。
+  - 未运行：全量 `catkin_make`、ROS 闭环 E2E、Isaac Gym 仿真、实机运行。
+- 证据层级：CPU 单元与 C++/Python 金标等价。
+- 给 Claude Code 的未决与风险交接：
+  1. **`0.20 m/s` 满速实机风险**：在 `T=0.50 s`、`h=40 mm` 下推满 `0.20 m/s` 时，摆动腿在前向/斜走/原地转向仍会偶发撞上控制器 `4.0 rad/s` 单帧步长上限（横移/斜走时中腿也会偶发触及 `workspace_bounds.csv` 的 `rho_min ≈ 65.4 mm` 兜底投影；胶囊碰撞全帧仍为 0）。实机 LX-15D（7.4 V 标称）带载实际速度低于 `4.8 rad/s`，调试时请从低速逐步推满，重点观察 `/<leg>_pos` 相对 `/<leg>_des` 的跟踪滞后和着地拖脚；若满速抖动或拖脚明显，建议优先把 `max_foot_planar_speed` 回收到 `0.16~0.18 m/s`，或把 `approach_mode` 落点做指令等比降速避免触发 `rho_min` 硬投影。
+  2. **需要重新编译 C++ ROS 节点**：上一条交接记录本目录清理了 worktree、尚未重编 catkin；由于本批修改了 `control.cpp` 与 `approach_mode.h`，上实机或跑 C++ ROS 节点（`grasp_hexapod_control` / `grasp_hexapod_bt_control`）前请先执行 catkin 编译并同步运行 `grasp_hexapod_bt_control` 的相关测试。
+  3. **工作区未跟踪文件**：`.github/` 与 `src/grasp_hexapod_control/test/test_gait_param_parity.py` 保持原样未动。
+- 下一步：用户/Claude 审阅 diff，执行 catkin 编译与实机低速→满速逐步验证，决定是否提交。
+- 追加（同日，最终方法）：力矩控制模式（DOF_MODE_EFFORT），每个物理步施加 τ=clip(100(q*−q)−0.8q̇, 上限)，7680 Hz（低于约 7.7 kHz 时显式 Kd0.8 会抖振），**CPU PhysX**（单机器人每步 0.06 ms，GPU PhysX 3–14 ms）。一组攀爬约 1 分钟。悬空校验与解析重力矩一致；C1–C14 各阶段指标和 GPU 版相差 ≤3 mm。脚本 `climb_effort_cpu.py`、`analyze_hr.py`，数据与图在 `joint_torque_20261201/`。
+- 结果（v16.7，URDF 未对齐）：上限 10 / 1.2 N·m 两组都走完 21 个阶段，只有终点机身误差门没过（97 / 59 mm > 50 mm）。左后踝 lb_ankle 是唯一持续超过堵转的关节：0.5 s 持续 2.35 N·m（C12），p95 2.10 N·m，8.3% 的时间超过 1.67 N·m；上限 1.2 时 16% 的时间顶在上限。其余关节持续值 ≤1.46 N·m；落足瞬间单步冲击最高到 10 N·m 的截断上限，累计约 0.2 s，不能当持续负载看。之前用 Kd=0.1、960 Hz 跑的那组发生打滑，结果作废。

@@ -59,7 +59,15 @@ CLIMB_PREP_SPEED_LIMIT_RAD_S = 3.0  # 逐帧关节速度上限
 CLIMB_PREP_GROUP_A = (0, 1, 5)  # 与 ApproachMode 的三角步态 A 组一致
 
 WORKSPACE_BOUNDARY_PATH = package_config_path("workspace_bounds.csv")
-WORKSPACE_BETA_LIMIT = np.deg2rad(30.0)
+# 按 LEG_NAMES (lb, lf, lm, rb, rf, rm) 的分腿髋偏航安全扇区（rad）。
+# 前后腿在 Q_STAND 预偏 10° 的外展侧放宽到 40°，内侧与中腿取 32°：
+# 相邻腿最坏对向和 72°（前后与中腿）/ 64°（左右前后腿），均低于 83° 胶囊碰撞阈值。
+WORKSPACE_BETA_LOWER = np.deg2rad(
+    np.array([-40.0, -32.0, -32.0, -32.0, -40.0, -32.0], dtype=np.float64)
+)
+WORKSPACE_BETA_UPPER = np.deg2rad(
+    np.array([32.0, 40.0, 32.0, 40.0, 32.0, 32.0], dtype=np.float64)
+)
 WORKSPACE_NUMERICAL_TOLERANCE = 1e-9
 
 
@@ -625,10 +633,8 @@ class GraspController:
             & (z <= boundary_z[-1] + WORKSPACE_NUMERICAL_TOLERANCE)
             & (rho >= rho_min - WORKSPACE_NUMERICAL_TOLERANCE)
             & (rho <= rho_max + WORKSPACE_NUMERICAL_TOLERANCE)
-            & (
-                np.abs(beta)
-                <= WORKSPACE_BETA_LIMIT + WORKSPACE_NUMERICAL_TOLERANCE
-            )
+            & (beta >= WORKSPACE_BETA_LOWER - WORKSPACE_NUMERICAL_TOLERANCE)
+            & (beta <= WORKSPACE_BETA_UPPER + WORKSPACE_NUMERICAL_TOLERANCE)
         )
 
     def _project_workspace(self, foot_positions_base):
@@ -649,8 +655,8 @@ class GraspController:
                 foot_positions_hip[:, 1],
                 foot_positions_hip[:, 0],
             ),
-            -WORKSPACE_BETA_LIMIT,
-            WORKSPACE_BETA_LIMIT,
+            WORKSPACE_BETA_LOWER,
+            WORKSPACE_BETA_UPPER,
         )
         rho = np.linalg.norm(foot_positions_hip[:, :2], axis=1)
         rho_min = np.interp(

@@ -86,7 +86,7 @@ class ApproachMode:
         self.stance_group_index = 0
 
         # 摆动腿走关节空间轨迹，步态周期放慢以保证关节速度不超过 3 rad/s。
-        # 步距 = v*(T+2τ)：0.14 m/s 约 8.4 cm，落点由工作空间投影兜底。
+        # 步距 = v*(T+2τ)：0.20 m/s 约 12.0 cm，落点由工作空间投影兜底。
         self.phase_duration = 0.50
         self.phase_time = 0.0
 
@@ -108,9 +108,8 @@ class ApproachMode:
         # 约为半个步距，留在工作空间内。
         self.max_linear_acceleration = 0.25
         self.max_yaw_acceleration = 1.2
-        # 合并平移和偏航后，限制标准足端的平面速度预算。
-        # 这是实际限速瓶颈：navigation_linear_speed 配 0.20 也被这里砍回限幅值。
-        self.max_foot_planar_speed = 0.14
+        # 合并平移和偏航后，限制标准足端的平面速度预算（与 max_linear_speed=0.20 一致）。
+        self.max_foot_planar_speed = 0.20
         self.nominal_foot_radius = float(np.mean(
             np.linalg.norm(controller.foot_init_base[:, :2], axis=1)
         ))

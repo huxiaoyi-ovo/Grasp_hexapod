@@ -16,7 +16,14 @@ constexpr double kCollisionMargin = 0.003;
 constexpr double kBodyCollisionRadius = 0.097;
 constexpr double kBodyCollisionZMin = 0.0;
 constexpr double kBodyCollisionZMax = 0.121;
-constexpr double kWorkspaceBetaLimit = 30.0 * M_PI / 180.0;
+// 按 kLegNames (lb, lf, lm, rb, rf, rm) 的分腿髋偏航安全扇区（rad）。
+// 前后腿在 Q_STAND 预偏 10° 的外展侧放宽到 40°，内侧与中腿取 32°。
+constexpr double kWorkspaceBetaLower[kLegCount] = {
+    -40.0 * M_PI / 180.0, -32.0 * M_PI / 180.0, -32.0 * M_PI / 180.0,
+    -32.0 * M_PI / 180.0, -40.0 * M_PI / 180.0, -32.0 * M_PI / 180.0};
+constexpr double kWorkspaceBetaUpper[kLegCount] = {
+    32.0 * M_PI / 180.0, 40.0 * M_PI / 180.0, 32.0 * M_PI / 180.0,
+    40.0 * M_PI / 180.0, 32.0 * M_PI / 180.0, 32.0 * M_PI / 180.0};
 constexpr double kWorkspaceNumericalTolerance = 1e-9;
 
 // 攀爬准备过渡（行走站姿 -> Q_CLIMB_PREP）的冻结参数。
@@ -438,7 +445,8 @@ std::array<bool, 6> GraspController::workspaceFeasible(
         (z <= boundary_z_last + kWorkspaceNumericalTolerance) &&
         (rho >= rho_min - kWorkspaceNumericalTolerance) &&
         (rho <= rho_max + kWorkspaceNumericalTolerance) &&
-        (std::abs(beta) <= kWorkspaceBetaLimit + kWorkspaceNumericalTolerance);
+        (beta >= kWorkspaceBetaLower[leg] - kWorkspaceNumericalTolerance) &&
+        (beta <= kWorkspaceBetaUpper[leg] + kWorkspaceNumericalTolerance);
   }
   return feasible;
 }
@@ -453,9 +461,9 @@ FootPositions GraspController::projectWorkspace(
     const Vector3d& hip = foot_positions_hip[leg];
     const double z = std::max(boundary_z_first,
                              std::min(boundary_z_last, hip.z()));
-    const double beta =
-        std::max(-kWorkspaceBetaLimit,
-                 std::min(kWorkspaceBetaLimit, std::atan2(hip.y(), hip.x())));
+    const double beta = std::max(
+        kWorkspaceBetaLower[leg],
+        std::min(kWorkspaceBetaUpper[leg], std::atan2(hip.y(), hip.x())));
     double rho = hip.head<2>().norm();
     const double rho_min =
         interpMonotonic(z, workspace_boundary.z, workspace_boundary.rho_min);

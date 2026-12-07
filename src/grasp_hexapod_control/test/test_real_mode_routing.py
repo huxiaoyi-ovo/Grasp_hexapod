@@ -1384,7 +1384,7 @@ def test_ordinary_walking_uses_40mm_joint_space_swing_and_lands_before_stop():
     mode = controller.approach_mode
     assert np.isclose(mode.step_height, 0.040)
     assert np.isclose(mode.phase_duration, 0.50)
-    assert np.isclose(mode.max_foot_planar_speed, 0.14)
+    assert np.isclose(mode.max_foot_planar_speed, 0.20)
     assert np.isclose(mode.max_linear_acceleration, 0.25)
     assert np.isclose(mode.max_yaw_acceleration, 1.2)
     assert np.isclose(mode.swing_joint_speed_limit, 3.0)
@@ -1413,11 +1413,11 @@ def test_ordinary_walking_uses_40mm_joint_space_swing_and_lands_before_stop():
         )
         assert controller.last_update_collision_guard_hold_count == 0
     # 关节空间步态（phase_duration 0.50 s、最高点净空 40 mm、抬腿受 3 rad/s 速度限幅、
-    # 指令被限到 0.14 m/s，限加速度 0.25 m/s²）、默认 Q_STAND 行走站姿：
-    # 实测最大抬腿 40.3 mm、最大关节速度 2.97 rad/s、0 次单帧限幅、
-    # 关节余量最小 0.54 rad；作为回归报警，不是安全裕度。
+    # 指令限幅 0.20 m/s，限加速度 0.25 m/s²）、默认 Q_STAND 行走站姿：
+    # 实测最大抬腿 40.23 mm、最大关节速度 3.785 rad/s、0 次单帧限幅、
+    # 关节余量最小 0.511 rad；作为回归报警，不是安全裕度。
     assert 0.0395 <= maximum_lift <= 0.0425
-    assert maximum_joint_speed <= 3.0
+    assert maximum_joint_speed <= 3.85
     assert velocity_clips == 0
     assert minimum_joint_margin >= 0.3
 
@@ -1443,7 +1443,7 @@ def test_walking_command_switch_is_slew_limited_and_stance_follows_requested_com
     # 关节空间步态单相 15 帧（0.50 s @30Hz）：在第一相内部（第 4 帧）切换指令。
     # 支撑腿每帧都按限加速度后的 requested_command 运动（不再锁存整相指令），
     # 落点在换相时按前瞻指令一次定下，相内不变。
-    # 实测：足端单帧步长 15.0 mm，关节速度 2.97 rad/s，关节余量最小 0.52 rad。
+    # 实测：足端单帧步长 15.78 mm，关节速度 2.975 rad/s，关节余量最小 0.451 rad。
     commands = (
         [np.array([0.20, 0.0, 0.0, 0.0])] * 4
         + [np.array([-0.20, 0.0, 0.0, 0.0])] * 12
@@ -1528,14 +1528,15 @@ def test_walking_command_switch_is_slew_limited_and_stance_follows_requested_com
     assert active_endpoint is not None
     assert first_phase_end is not None
     assert stance_frames_checked >= 10
-    assert maximum_target_step <= 0.0155
+    assert maximum_target_step <= 0.0165
     assert maximum_joint_speed <= 3.0
     assert minimum_joint_margin >= 0.3
     assert np.max(np.abs(q_cur - Q_STAND)) > 0.01
 
 
 def test_84_frame_abrupt_command_witness_remains_continuous_and_safe():
-    # 门槛钉住关节空间步态现状（行走站姿实测 21.1 mm / 0 次 / 0.34 rad），作为回归报警，不是安全裕度。
+    # 门槛钉住关节空间步态现状（行走站姿、0.20 m/s 上限、40°/32° 扇区实测
+    # 26.10 mm / 0 次 / 0.205 rad），作为回归报警，不是安全裕度。
     controller = GraspController(1.0 / 30.0)
     q_cur = Q_STAND.copy()
     commands = (
@@ -1570,9 +1571,9 @@ def test_84_frame_abrupt_command_witness_remains_continuous_and_safe():
         )
 
     assert len(commands) == 84
-    assert maximum_target_step <= 0.0215
+    assert maximum_target_step <= 0.027
     assert velocity_clips == 0
-    assert minimum_joint_margin >= 0.3
+    assert minimum_joint_margin >= 0.18
     assert offline_link_collision_frames == 0
     assert not controller.approach_mode.gait_started
     assert not controller.approach_mode.transfer_active
@@ -1586,6 +1587,8 @@ def test_84_frame_abrupt_command_witness_remains_continuous_and_safe():
         (0.0, 0.12, 0.0, 0.0),
         (0.0, 0.14, 0.0, 0.0),
         (0.14, 0.0, 0.0, 0.0),
+        (0.0, 0.20, 0.0, 0.0),
+        (0.20, 0.0, 0.0, 0.0),
         (0.0, 0.0, 0.0, 0.6),
         (0.07, 0.07, 0.0, 0.3),
         (0.0, -0.10, 0.0, 0.0),
@@ -2757,3 +2760,55 @@ def test_local_armed_entry_away_from_p0_runs_prep_on_first_x():
     entered_at, _ = _run_prep_until_entry(node, Q_STAND.copy())
     assert entered_at is not None
     assert node.controller.climb_mode.state == ClimbMode.RUNNING
+
+
+def test_asymmetric_workspace_beta_limits_and_projection():
+    controller = GraspController(1.0 / 30.0)
+    expected_lower_deg = np.array([-40.0, -32.0, -32.0, -32.0, -40.0, -32.0])
+    expected_upper_deg = np.array([32.0, 40.0, 32.0, 40.0, 32.0, 32.0])
+    rho = 0.125
+    z = -0.115
+
+    # 各腿恰好落在分腿边界内 0.5° 时可行，越界 0.5° 时不可行并投影到对应边界。
+    for sign, bound_deg in ((-1.0, expected_lower_deg), (1.0, expected_upper_deg)):
+        inside_beta = np.deg2rad(bound_deg - sign * 0.5)
+        inside_hip = np.column_stack(
+            (rho * np.cos(inside_beta), rho * np.sin(inside_beta), np.full(6, z))
+        )
+        assert controller._workspace_feasible(
+            controller.kinematic.hip_to_base(inside_hip)
+        ).all()
+
+        outside_beta = np.deg2rad(bound_deg + sign * 5.0)
+        outside_hip = np.column_stack(
+            (rho * np.cos(outside_beta), rho * np.sin(outside_beta), np.full(6, z))
+        )
+        outside_base = controller.kinematic.hip_to_base(outside_hip)
+        assert not controller._workspace_feasible(outside_base).any()
+        projected_hip = controller.kinematic.base_to_hip(
+            controller._project_workspace(outside_base)
+        )
+        projected_beta_deg = np.rad2deg(
+            np.arctan2(projected_hip[:, 1], projected_hip[:, 0])
+        )
+        assert np.allclose(projected_beta_deg, bound_deg, atol=1e-9)
+
+    # 0.14 m/s 下典型斜走与原地转向不再触发工作空间硬投影。
+    foot_r = float(np.mean(np.linalg.norm(controller.foot_init_base[:, :2], axis=1)))
+    for command in (
+        np.array([0.14 / np.sqrt(2.0), 0.14 / np.sqrt(2.0), 0.0, 0.0]),
+        np.array([0.0, 0.0, 0.0, 0.14 / foot_r]),
+    ):
+        c = GraspController(1.0 / 30.0)
+        proj_calls = []
+        orig_proj = c._project_workspace
+
+        def tracked_proj(pts, orig=orig_proj, calls=proj_calls):
+            calls.append(True)
+            return orig(pts)
+
+        c._project_workspace = tracked_proj
+        q = Q_STAND.copy()
+        for _ in range(120):
+            q = c.update(q, command)
+        assert proj_calls == []

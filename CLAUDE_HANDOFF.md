@@ -768,3 +768,11 @@
 - substeps 4/8、iter 32 的大腿弯矩更大（至 4.2 N·m），但已证实是 PhysX 摩擦数值蠕滑：lm/rm 支撑脚在水平力远小于摩擦极限时外滑 10–67 mm（sub2 ≤0.3 mm），不可用。sub4+it32、sub8 在 C19 发散；Kp50/30+sub8 在 C4 跟踪超时。
 - 结论：竖直载荷相关量稳健（足 26.6–29.6 N、胫杆轴压 25.4–27 N、髋座合力 24–27 N）；弯矩/扭矩取决于舵机刚度（Kp50↔100 相差 1.3–1.6 倍），需实测 LX-15D 刚度后定。Neon 给出的不依赖仿真故障上限（|τ|≤1.67、单足 Fz≤mg、攀爬 p95 位形）：大腿 |Mb| 4.3、大腿 T 2.95、胫杆近端 |Mb| 3.55、小腿 T 2.77、髋座 |M| 5.22 N·m（我核了 M_w,thigh = τ_knee + L1·Fz 的恒等式，其余未逐项复核）。
 - 未做：报告 PDF 未更新（仍是审查前版本）；步行未用 Kp50 重跑；`link_load_analyze.py:102` 的 lambda=0 接近点权重和按单腿屏蔽的门控未改；L 形胫杆弯角截面、FE 表远端符号说明、雨流谱未做。
+
+## 2026-12-07 Claude Code（Sol）：连杆受力报告按审查结果更新（仿真诊断，无仓库代码改动）
+
+- PDF：`~/Documents/六足连杆受力测试报告_2026-12-07.pdf`（8 页，审查修订版，覆盖原 6 页版；旧模板 `report/template_v2_before_review.html`、旧统计 `out_v2_before_review/`）。
+- 统计改动（`~/grasp_sync_backups/link_load_20261207/`）：`link_load_stats.py` 按时间窗剔除 climb_yp 卡脚 35.9–37.6 s（左后脚 Fz<−1 N 从 C19 的 35.97 s 持续到 37.43 s，172 窗口）；胫杆新增 L 形弯角截面（`link_load_analyze.py` 的 `BEND_S/BEND_E`，离踝 35 mm、外偏 17.5 mm，取自 ankle_link.STL）；`python3 link_load_stats.py kp50` 生成 `out_kp50/`（Kp50 步行 + 5 攀爬）。`link_load_cases.py` 同步剔除、加弯角、表头注明远端行取负号。
+- 新增 `fault_bound.py` → `out/fault_bound.json`：对 22301 个支撑姿态，|τ|≤1.67、0≤Fz≤mg、|Fxy|≤1.5·Fz、准静态，顶点枚举求各截面分量上限。最大值：大腿近端 |Mb| 4.84、大腿 T 5.67、小腿 T 4.04、胫杆近端 |Mb| 4.63、弯角 |Mb| 3.93、髋座 |M| 7.26 N·m，足/髋座 |F| 71.5 N，胫杆轴压 71 N。
+- 正常工况包络（持续 0.5 s）Kp100 / Kp50：大腿近端 |Mb| 2.38/1.81，大腿 T 1.47/1.18，小腿 T 0.98/1.12，小腿远端 |Mb| 2.36/1.52，胫杆近端 |Mb| 2.38/1.54，弯角 |Mb| 2.14/1.47，髋座 |M| 2.39/1.85 N·m；足 29.7/27.4 N，胫杆轴压 27.2/24.8 N。弯角弯矩小于近端，不是控制截面。左后踝持续力矩 Kp100 2.35、Kp50 1.52 N·m。
+- 重跑顺序：`run_all.sh` → `link_load_stats.py` → `link_load_stats.py kp50`（需先 `run_sens2.sh` 与 kp50_walk）→ `link_load_cases.py` → `fault_bound.py` → `report/figures.py` → `report/build.py`。

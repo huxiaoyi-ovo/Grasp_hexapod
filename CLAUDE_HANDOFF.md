@@ -802,3 +802,16 @@
 - 软件可砍延迟：command_duration_ms 33→0–15（launch 参数），舵机节点相位对齐/读算写流水线（改只读包，需用户批准）→ 估计 L 降到 55–70 ms。
 - 待用户决定：是否降 command_duration_ms 做 A/B；是否改步态参数或限幅基准（C++ 步态，需用户点头）；下次测试补 IMU + 单关节阶跃 + duration 扫描。
 - 分析器待改：上限公式、单帧差分、剔除人工暂停、"反馈传输"改名、补摆动/支撑分组和运动学推进比。
+
+## 2026-12-08 Claude Code（Sol）：行走跟踪守卫（算法优化，未上实机、未推送）
+- 用户决定：暂不再实测，只做算法优化后直接上实机看效果。execution_owner：Sol 实现；agy（conversation 8df8ab6c-…）审方案 + 审实现一轮（6 条意见，已处理 2/3/4/5，1 部分采纳，6 为上机流程提醒）。
+- 问题：walk/approach 的单帧限幅相对滞后反馈 q_cur（实测闭环滞后 ~100–120 ms），关节被压到 ~1.1–1.3 rad/s，0.20 m/s 只走出 40–55%。
+- 改动（`control.h` WalkTrackingGuard / `control.cpp`）：只在 mode==approach 且 mission 空闲、非回正/攀爬准备帧生效：
+  1. 单帧限幅改相对上一帧目标（4 rad/s）；切入步态首帧仍相对反馈。
+  2. 相对反馈硬包络 0.40 rad（卡腿时最大顶力误差，旧算法 0.133）。
+  3. 失步判定：延迟对齐误差 max|q_cur − q_des[k−4]| > 0.40 连续 6 帧；或卡死（最近 30 帧反馈摆幅 < 0.25 × 同窗口中"≥10 帧前"那段目标摆幅，且后者 > 0.20 rad；对 0–10 帧任意纯延迟不误报。首版按固定 4 帧对齐，伪硬件 1 帧延迟下误报，已改）。失步 → 出问题关节冻结在反馈、其余停在上一帧目标；bt 停步 HOLD、本次调用失败；锁存期间只允许 home（resetToStand→setMode 清除）。HOLD 租约恢复时 clearWalkGuardHistory()。
+  默认构造关闭（金标/Python 对齐不变）；bt 参数 `~walk_tracking_guard` 默认 true，`control_only.launch walk_tracking_guard:=false` 回退旧行为；其余 `walk_guard_*` 参数可调并有范围校验。
+- 离线验证：舵机在环仿真（scratchpad sim_walk.cpp：真 C++ 控制器 + 两板时序 + 拟合舵机模型：纯延迟 15 ms、P 30、加速度 70、限速 1.5–4.5 未知）。推进比（实际/指令）旧→新，限速 2.5：前进 0.2 48→73%、横移 0.2 21→54%、斜走 20→52%、转 0.95 44→79%、后退 0.2 44→72%；0.1 档 84→88%。限速 1.5 时新 53/38/61%。正常行走无误报：延迟误差最大 0.24 rad（阈值 0.40），卡死比最小 0.51（阈值 0.25）；纯延迟 1–8 帧、0.1/0.2 m/s 无误报（gtest），10 帧 0.2 m/s 判失步。横移/斜走规划上限本身只有 73%（理想舵机）。
+- 测试：新增 `test/test_walk_guard.cpp`（6 项：滞后舵机不截断不误报、1–8 帧任意延迟不误报、大腿/膝卡死 1.5 s 内判失步且冻结在反馈、腿塌判失步、HOLD 暂停恢复不误报、回正+攀爬整链守卫开/关逐帧一致）；golden_trajectory/kinematics/config 通过；伪硬件端到端 drive/drive2 通过（守卫开）。
+- motion_diag_analyze.py：按 preflight.json 的 bt 参数（或数据推断）识别守卫，限幅统计/结论随之切换。
+- 上机：`git pull && ./build_release.sh`；先架空 0.10→0.20 m/s，再落地。若日志出现 "Walk tracking fault" 需先 home。未做：舵机节点流水线（只读包）、command_duration_ms、步态时钟降速、步态参数。

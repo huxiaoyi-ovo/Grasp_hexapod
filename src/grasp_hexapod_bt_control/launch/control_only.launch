@@ -48,6 +48,8 @@
   <!-- max_yaw_rate=1.55 与 ring 链路代码默认 max_linear_speed/foot_radius
        (0.30/0.194，站立位形足端半径) 等值，两节点共用本值。 -->
   <arg name="max_linear_speed" default="0.30"/>
+  <!-- 行走跟踪守卫：false 恢复旧的"相对反馈"单帧限幅（关节约 1.2 rad/s 上限）。 -->
+  <arg name="walk_tracking_guard" default="true"/>
   <arg name="max_yaw_rate" default="1.55"/>
   <arg name="remote_rate_hz" default="30.0"/>
   <!-- false = 不启动遥控节点（只留 joy_node）。motion_diag.py 等自动测试用：
@@ -140,6 +142,7 @@
     <param name="bt_hold_lease_s" value="$(arg bt_hold_lease_s)"/>
     <param name="max_linear_speed" value="$(arg max_linear_speed)"/>
     <param name="max_yaw_rate" value="$(arg max_yaw_rate)"/>
+    <param name="walk_tracking_guard" value="$(arg walk_tracking_guard)"/>
     <param name="navigation_linear_speed" value="$(arg max_linear_speed)"/>
     <param name="max_pose_age" value="$(arg max_pose_age)"/>
     <param name="max_pose_skew" value="$(arg max_pose_skew)"/>

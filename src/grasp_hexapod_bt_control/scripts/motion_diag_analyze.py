@@ -50,6 +50,43 @@ DROOP_WARN_DEG = 2.0         # 静止时平均误差（下垂）
 SPEED_RATIO_WARN = 0.8       # 实测关节速度 p95 / 指令速度 p95
 YAW_RATIO_WARN = 0.7         # 落地原地转：IMU 偏航角速度 / 指令
 SWING_PLAN = 3.0             # approach_mode swing_joint_speed_limit（摆动规划关节速度上限）
+# 行走跟踪守卫（control.h WalkTrackingGuard，bt 参数 ~walk_tracking_guard）。开启时单帧限幅
+# 改为相对上一帧目标（rate_limit），另有相对反馈的硬包络 envelope；由 analyze_bag 按包设置。
+GUARD = None                 # None = 旧限幅；否则 dict(rate_limit=, envelope=)
+
+
+def guard_from_session(bag_path, data):
+    """读同目录 preflight.json 的 bt 参数；缺参数时按数据推断（旧限幅下 |目标−反馈| 不会超过 0.134 rad）。"""
+    params = {}
+    try:
+        with open(os.path.join(os.path.dirname(bag_path), "preflight.json")) as f:
+            params = json.load(f).get("params", {}).get("/grasp_hexapod_bt_control", {}) or {}
+    except (OSError, ValueError):
+        pass
+    cfg = dict(rate_limit=float(params.get("walk_guard_rate_limit", 4.0)),
+               envelope=float(params.get("walk_guard_envelope", 0.40)))
+    if "walk_tracking_guard" in params:
+        return cfg if params["walk_tracking_guard"] else None
+    over = total = 0
+    for l in LEGS:
+        D, P = data["des"][l], data["pos"][l]
+        if len(D) < 10 or len(P) < 10:
+            continue
+        on = D[:, 1] > 0.5
+        for j in range(3):
+            d = np.abs(D[:, 2 + j] - held(P[:, 0], P[:, 2 + j], D[:, 0]))[on]
+            d = d[np.isfinite(d)]
+            over += int((d > STEP_LIMIT + 0.03).sum()); total += d.size
+    return cfg if total and over / total > 0.01 else None
+
+
+def clip_mask(qd, fb, prev_qd):
+    """顶到限幅的帧：旧＝相对反馈 4 rad/s；守卫＝相对上一帧目标 rate_limit，或相对反馈顶到包络。"""
+    if GUARD is None:
+        return np.nan_to_num(np.abs(qd - fb)) >= STEP_LIMIT - STEP_TOL
+    rate = np.nan_to_num(np.abs(qd - prev_qd)) >= GUARD["rate_limit"] * CONTROL_DT - STEP_TOL
+    env = np.nan_to_num(np.abs(qd - fb)) >= GUARD["envelope"] - STEP_TOL
+    return rate | env
 
 SERVO_RE = re.compile(r"Servo timing: side=(\w+) actual_hz=([\d.]+) max_loop_ms=([\d.]+) "
                       r"overruns=(\d+) retries=(\S+) failures=(\S+)")
@@ -201,7 +238,8 @@ def joint_metrics(data, leg, j, t0, t1, lag_fixed=None):
     # 单帧限幅：目标相对"发布前最后收到的反馈"的步长（控制器 q_cur 的近似）
     fb_at = held(P[:, 0], P[:, 2 + j], td)     # 舵机读完时刻对齐（录包接收顺序可能乱）
     step = np.abs(qd - fb_at)
-    clip = (step >= STEP_LIMIT - STEP_TOL) & on & np.isfinite(step)
+    prev_all = np.r_[np.nan, D[:-1, 2 + j]]
+    clip = clip_mask(qd, fb_at, prev_all[md]) & on & np.isfinite(step)
     at_limit = ((qd <= lo + LIMIT_TOL) | (qd >= hi - LIMIT_TOL)) & on
     # 指令速度：真实帧间隔；跳过缺帧
     dtd = np.diff(td)
@@ -305,8 +343,10 @@ def imu_segment(data, t0, t1, wz_cmd):
 
 
 def analyze_bag(path):
+    global GUARD
     data = load_bag(path)
     meta = load_meta(path)
+    GUARD = guard_from_session(path, data)
     t_all = [x for l in LEGS for x in (data["des"][l][:, 0].tolist()[-1:] + data["pos"][l][:, 0].tolist()[-1:])]
     t_end = max(t_all) if t_all else 0.0
     segs = segments_from_markers(data["markers"], t_end)
@@ -389,7 +429,7 @@ def analyze_bag(path):
     lags = [v["lag_ms"] for v in overall.values() if np.isfinite(v["lag_ms"])]
     lag_med = float(np.median(lags)) if lags else float("nan")
     t_ref = walk_t0 if segs else (data["logs"][0][0] if data["logs"] else 0.0)
-    return dict(bag=path, meta=meta, t_ref=t_ref, segments=seg_rows, overall=overall, timing=timing,
+    return dict(bag=path, meta=meta, guard=GUARD, t_ref=t_ref, segments=seg_rows, overall=overall, timing=timing,
                 servo=servo, control_tick=tick_out, voltage=volts, events=events, modes=modes,
                 lag_median_ms=lag_med, v_eff=v_eff(lag_med / 1e3) if np.isfinite(lag_med) else float("nan"),
                 n_markers=len(data["markers"]), imu_present=bool(len(data["imu"])),
@@ -439,7 +479,8 @@ def clip_frame_frac(data, t0, t1):
         on = D[idx, 1] > 0.5
         for j in range(3):
             fb = held(P[:, 0], P[:, 2 + j], D[idx, 0])
-            hit |= near & on & (np.nan_to_num(np.abs(D[idx, 2 + j] - fb)) >= STEP_LIMIT - STEP_TOL)
+            prev = D[np.clip(idx - 1, 0, len(D) - 1), 2 + j]
+            hit |= near & on & clip_mask(D[idx, 2 + j], fb, prev)
     return float(hit.mean())
 
 
@@ -476,10 +517,16 @@ def verdicts(r):
         lvl = "问题" if lag > LAG_WARN_MS else "正常"
         out.append(("延迟", lvl, f"目标→反馈总延迟 L 中位数 {lag:.0f} ms（含等待舵机节点下一圈、33 ms 插补、舵机响应、读回；"
                     f"正常约 60–100 ms，>{LAG_WARN_MS:.0f} ms 报警）。"))
-        out.append(("算法/控制器", "问题" if r["v_eff"] < SWING_PLAN else "正常",
-                    f"按实测 L，控制器单帧限幅（相对反馈 4 rad/s）允许的关节速度上限 = 4/(1+L/dt) = {r['v_eff']:.2f} rad/s；"
-                    f"摆动规划用 {SWING_PLAN:.1f} rad/s。" + ("规划速度超过上限：即使舵机够快，控制器也会截断，实际走得比指令慢（算法侧限速）。"
-                                                             if r["v_eff"] < SWING_PLAN else "")))
+        if r.get("guard"):
+            g = r["guard"]
+            out.append(("算法/控制器", "正常",
+                        f"行走跟踪守卫已开启：单帧限幅相对上一帧目标（{g['rate_limit']:.1f} rad/s），不受反馈延迟影响；"
+                        f"目标最多领先反馈 {g['envelope']:.2f} rad（包络）。下面的“限幅帧%”统计的是这两种截断。"))
+        else:
+            out.append(("算法/控制器", "问题" if r["v_eff"] < SWING_PLAN else "正常",
+                        f"按实测 L，控制器单帧限幅（相对反馈 4 rad/s）允许的关节速度上限 = 4/(1+L/dt) = {r['v_eff']:.2f} rad/s；"
+                        f"摆动规划用 {SWING_PLAN:.1f} rad/s。" + ("规划速度超过上限：即使舵机够快，控制器也会截断，实际走得比指令慢（算法侧限速）。"
+                                                                 if r["v_eff"] < SWING_PLAN else "")))
     move = [s for s in r["segments"] if s["kind"] == "move"]
     clip_segs = [s for s in move if s["clip_any_frac"] > CLIP_FRAC_WARN]
     if clip_segs:
@@ -574,7 +621,10 @@ def render_md(results, cmp_rows, cmp_notes, figs):
             if meta.get(k):
                 L.append(f"- {lab}：{meta[k]}")
         if np.isfinite(r["lag_median_ms"]):
-            L.append(f"- **总延迟 L = {r['lag_median_ms']:.0f} ms → 控制器允许的关节速度上限 {r['v_eff']:.2f} rad/s**（摆动规划 {SWING_PLAN:.1f} rad/s）")
+            if r.get("guard"):
+                L.append(f"- **总延迟 L = {r['lag_median_ms']:.0f} ms；行走跟踪守卫开启**（限幅不再受延迟影响）")
+            else:
+                L.append(f"- **总延迟 L = {r['lag_median_ms']:.0f} ms → 控制器允许的关节速度上限 {r['v_eff']:.2f} rad/s**（摆动规划 {SWING_PLAN:.1f} rad/s）")
         L += ["", "### 结论", ""]
         for cat, lvl, text in verdicts(r):
             icon = {"问题": "❌", "注意": "⚠️", "正常": "✅"}.get(lvl, "•")
@@ -662,6 +712,8 @@ COLORS = ["#d97757", "#61aaf2", "#8db06a", "#e9b949", "#b1b9f9", "#ff6b80"]
 
 
 def plot_bag(r, data, out):
+    global GUARD
+    GUARD = r.get("guard")
     plt = setup_mpl()
     name = {"noload": "noload", "load": "load"}.get(r["meta"].get("mode"), os.path.splitext(os.path.basename(r["bag"]))[0])
     t_ref = r["t_ref"]
@@ -717,8 +769,8 @@ def plot_bag(r, data, out):
             axs[0].plot(P[:, 0] - t_ref, np.degrees(P[:, 2 + j]), color=COLORS[j], lw=1.1, label=jn)
             c = held(D[:, 0], D[:, 2 + j], P[:, 0])
             axs[1].plot(P[:, 0] - t_ref, np.degrees(P[:, 2 + j] - c), color=COLORS[j], lw=0.8)
-            fb_at = held(P[:, 1], P[:, 2 + j], D[:, 0])
-            hit = np.nan_to_num(np.abs(D[:, 2 + j] - fb_at)) >= STEP_LIMIT - STEP_TOL
+            fb_at = held(P[:, 0], P[:, 2 + j], D[:, 0])
+            hit = clip_mask(D[:, 2 + j], fb_at, np.r_[np.nan, D[:-1, 2 + j]])
             if hit.any():
                 axs[0].plot(D[hit, 0] - t_ref, np.degrees(D[hit, 2 + j]), "x", ms=4, color=COLORS[j])
         for ax in axs:

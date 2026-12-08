@@ -12,11 +12,17 @@ from xiaolan_yolo_detection.msg import XiaolanDetection
 from xiaolan_yolo_detection.yolo_core import Letterbox, best_box
 
 
+def inputs_needed(on_demand, connections):
+    """Whether the camera subscription must be held this iteration."""
+    return not on_demand or connections > 0
+
+
 class YoloNode:
     def __init__(self):
         model = os.path.expanduser(rospy.get_param('~model_path'))
         if not os.path.isfile(model):
             raise ValueError('Missing trained one-class model: '+model+'; see docs/YOLO_SETUP.md')
+        self.on_demand = bool(rospy.get_param('~on_demand', True))
         self.conf = float(rospy.get_param('~conf_threshold', .5))
         self.hz = float(rospy.get_param('~max_fps', 15.))
         self.max_age = float(rospy.get_param('~max_input_age', .25))
@@ -68,8 +74,11 @@ class YoloNode:
         self.received = 0
         self.overwritten = 0
         self.pub = rospy.Publisher(rospy.get_param('~detection_topic', '/xiaolan/detection'), XiaolanDetection, queue_size=1)
-        self.sub = rospy.Subscriber(rospy.get_param('~rgb_topic', '/camera/color/image_raw'), Image,
-                                    self.callback, queue_size=1, buff_size=2**24)
+        self.sub = None if self.on_demand else self._make_sub()
+
+    def _make_sub(self):
+        return rospy.Subscriber(rospy.get_param('~rgb_topic', '/camera/color/image_raw'), Image,
+                                self.callback, queue_size=1, buff_size=2**24)
 
     def callback(self, msg):
         with self.lock:
@@ -83,6 +92,17 @@ class YoloNode:
         last = -1
         count, invalid, received_start, overwritten_start, infer_total, log_time = 0, 0, 0, 0, 0., time.monotonic()
         while not rospy.is_shutdown():
+            needed = inputs_needed(self.on_demand, self.pub.get_num_connections())
+            if needed and self.sub is None:
+                self.sub = self._make_sub()
+            elif not needed and self.sub is not None:
+                self.sub.unregister()
+                self.sub = None
+                with self.lock:
+                    self.latest = None
+            if not needed:
+                time.sleep(.05)
+                continue
             started = time.monotonic()
             with self.lock:
                 current = self.latest

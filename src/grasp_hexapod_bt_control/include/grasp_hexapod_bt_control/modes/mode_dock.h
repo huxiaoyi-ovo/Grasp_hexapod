@@ -15,6 +15,7 @@
 
 #include <memory>
 #include <string>
+#include <atomic>
 
 namespace grasp_hexapod_bt_control {
 namespace modes {
@@ -29,6 +30,9 @@ class DockMode : public ModeBase {
   std::optional<ModeOutcome> checkTerminal() override;
   // 节点级安全保持：对接中直接 failExecution 进 HOLD（不走通用路径）。
   bool onNodeHold(const std::string& reason) override;
+  // 圆环感知订阅只在 dock run 期间持有（pause 期间保持 active）。
+  void onRunAllocated(uint64_t run) override;
+  void onRunFinished(uint64_t run) override;
 
  private:
   void ensureRingDock();
@@ -46,6 +50,8 @@ class DockMode : public ModeBase {
   std::unique_ptr<BoolInput> lock_confirmation_;
   std::unique_ptr<grasp_hexapod_ring::RingPerceptionRos> perception_;
   std::unique_ptr<grasp_hexapod_ring::DockMode> ring_dock_;
+  // start() 在控制线程创建 perception_ 之后置位；服务线程据此安全访问。
+  std::atomic<bool> ring_ready_{false};
 };
 
 }  // namespace modes

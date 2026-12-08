@@ -7,18 +7,32 @@
 #include <sstream>
 namespace grasp_hexapod_ring {
 RingPerceptionRos::RingPerceptionRos(ros::NodeHandle& pnh,const std::string& config)
- :lock_from_camera_(loadDockSystem(config).lock_from_camera) {
+ :nh_(pnh),lock_from_camera_(loadDockSystem(config).lock_from_camera) {
   max_age_=pnh.param("dock_max_perception_age",1.0);
   if(!std::isfinite(max_age_) || max_age_<=0) throw ConfigError("dock_max_perception_age must be finite and positive");
-  const auto topic=pnh.param<std::string>("dock_image_topic","/dock_camera/image_raw");
-  rectified_=pnh.param("dock_image_is_rectified",topic.find("image_rect")!=std::string::npos);
-  images_=pnh.subscribe<sensor_msgs::Image>(topic,1,[this](const sensor_msgs::ImageConstPtr& msg){
+  image_topic_=pnh.param<std::string>("dock_image_topic","/dock_camera/image_raw");
+  info_topic_=pnh.param<std::string>("dock_camera_info_topic","/dock_camera/camera_info");
+  rectified_=pnh.param("dock_image_is_rectified",image_topic_.find("image_rect")!=std::string::npos);
+  subscribeInputs();
+  worker_=std::thread(&RingPerceptionRos::work,this);
+  ROS_INFO("C++ ring perception: %s, maximum capture age %.2fs",image_topic_.c_str(),max_age_);
+}
+void RingPerceptionRos::subscribeInputs() {
+  images_=nh_.subscribe<sensor_msgs::Image>(image_topic_,1,[this](const sensor_msgs::ImageConstPtr& msg){
     std::lock_guard<std::mutex> lock(mutex_);pending_=msg;ready_.notify_one();
   },ros::VoidConstPtr(),ros::TransportHints().tcpNoDelay());
-  infos_=pnh.subscribe<sensor_msgs::CameraInfo>(pnh.param<std::string>("dock_camera_info_topic","/dock_camera/camera_info"),1,
+  infos_=nh_.subscribe<sensor_msgs::CameraInfo>(info_topic_,1,
     [this](const sensor_msgs::CameraInfoConstPtr& msg){std::lock_guard<std::mutex> lock(mutex_);info_=msg;});
-  worker_=std::thread(&RingPerceptionRos::work,this);
-  ROS_INFO("C++ ring perception: %s, maximum capture age %.2fs",topic.c_str(),max_age_);
+}
+void RingPerceptionRos::setActive(bool active) {
+  if(active) {
+    if(!images_ || !infos_)subscribeInputs();
+    return;
+  }
+  images_.shutdown();infos_.shutdown();
+  std::lock_guard<std::mutex> lock(mutex_);
+  pending_.reset();info_.reset();result_=PerceptionResult{};
+  ++generation_;
 }
 RingPerceptionRos::~RingPerceptionRos() {
   images_.shutdown();infos_.shutdown();

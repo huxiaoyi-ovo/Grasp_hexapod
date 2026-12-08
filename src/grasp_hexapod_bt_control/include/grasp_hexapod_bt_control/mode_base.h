@@ -138,6 +138,15 @@ class ModeBase : public ModeLifecycle {
     return false;
   }
 
+  // 运行期资源钩子（服务线程；2026-11-30 经用户批准加入冻结契约）。
+  // onRunAllocated(run)：allocateRun() 之后、start() 之前调用，适合建立
+  //   只在本模式运行期间需要的订阅（抢占路径上早于回正完成，可当预热）。
+  // onRunFinished(run)：该 run 终态确定后调用。
+  // 多个服务线程可并发进入，且旧 run 的 Finished 可能晚于新 run 的
+  // Allocated，实现必须按 run 判别并保持幂等。默认无操作。
+  virtual void onRunAllocated(uint64_t run) { (void)run; }
+  virtual void onRunFinished(uint64_t run) { (void)run; }
+
   // ───────────── 框架提供，作者不要覆盖 ─────────────
   const std::string& name() const { return name_; }
   ModeContext& ctx() { return ctx_; }

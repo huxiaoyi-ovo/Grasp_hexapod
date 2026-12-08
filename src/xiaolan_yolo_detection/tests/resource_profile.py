@@ -6,6 +6,10 @@ beforehand, then run this against the same master. It subscribes ONLY the small
 /xiaolan/* topics (never the camera raw streams, so the probe itself does not
 add connections to the camera driver) and samples /proc for CPU%, RSS, threads
 and mapped library origins. Writes one JSON plus a raw tegrastats log.
+
+--proc-only samples /proc and nothing else (no topic subscriptions at all), so
+the lazy perception chain is not woken by the probe; use it for idle-chain
+measurements.
 """
 import argparse
 import json
@@ -132,6 +136,11 @@ def summarize(mon, window, pids, node_snapshot, args, t0_wall):
             out['pids'][label] = dict(pid=pid, cmdline=read_proc(pid)[3], maps=map_summary(pid))
         except (IOError, OSError, ValueError, IndexError):
             out['pids'][label] = dict(pid=pid, cmdline=None, maps={})
+    if args.proc_only:
+        # No subscriptions at all: report process data only.
+        out['proc_only'] = True
+        out['messages'] = None
+        return out
     with mon.lock:
         detection, target, status = list(mon.detection), list(mon.target), list(mon.status)
     det_detected = [row for row in detection if row[2]]
@@ -172,16 +181,20 @@ def main():
     ap.add_argument('--interval', type=float, default=1.)
     ap.add_argument('--label', default='run')
     ap.add_argument('--out', required=True, help='output JSON path; tegrastats log gets .tegrastats.log')
+    ap.add_argument('--proc-only', action='store_true',
+                    help='sample /proc only; subscribe nothing (measures the true idle chain)')
     args = ap.parse_args()
 
-    from xiaolan_yolo_detection.msg import PerceptionStatus, XiaolanDetection, XiaolanTarget
     rospy.init_node('resource_profile', disable_signals=True)
     mon = Monitors()
-    subs = [
-        rospy.Subscriber('/xiaolan/detection', XiaolanDetection, mon.on_detection, queue_size=20),
-        rospy.Subscriber('/xiaolan/target', XiaolanTarget, mon.on_target, queue_size=20),
-        rospy.Subscriber('/xiaolan/perception_status', PerceptionStatus, mon.on_status, queue_size=20),
-    ]
+    subs = []
+    if not args.proc_only:
+        from xiaolan_yolo_detection.msg import PerceptionStatus, XiaolanDetection, XiaolanTarget
+        subs = [
+            rospy.Subscriber('/xiaolan/detection', XiaolanDetection, mon.on_detection, queue_size=20),
+            rospy.Subscriber('/xiaolan/target', XiaolanTarget, mon.on_target, queue_size=20),
+            rospy.Subscriber('/xiaolan/perception_status', PerceptionStatus, mon.on_status, queue_size=20),
+        ]
     time.sleep(args.warmup)
     pids, node_snapshot = resolve_pids()
     missing = [label for _name, label in NODE_LABELS if label not in pids]
@@ -269,14 +282,17 @@ def main():
                 if p is not None and p.get('cpu_pct_avg') is not None)
     print('%-12s %6s %8.1f   (sum of the processes above, %% of one core)' % ('TOTAL', '', total))
     msg = out['messages']
-    print('detection %.2f Hz (detected %.0f%%, conf_med %s), target %.2f Hz (detected %.0f%%), '
-          'latency(n=%s) p50 %s ms / p99 %s ms' %
-          (msg['detection_hz'], 100 * (msg['detection_detected_ratio'] or 0),
-           ('%.3f' % msg['confidence_median']) if msg['confidence_median'] is not None else '--',
-           msg['target_hz'], 100 * (msg['target_detected_ratio'] or 0), msg['target_latency_samples'],
-           ('%.0f' % (1000 * msg['target_latency_p50_s'])) if msg['target_latency_p50_s'] is not None else '--',
-           ('%.0f' % (1000 * msg['target_latency_p99_s'])) if msg['target_latency_p99_s'] is not None else '--'))
-    print('states %s; faults %s' % (msg['state_distribution'], msg['fault_reasons']))
+    if msg is None:
+        print('messages: skipped (--proc-only; no /xiaolan/* subscriptions)')
+    else:
+        print('detection %.2f Hz (detected %.0f%%, conf_med %s), target %.2f Hz (detected %.0f%%), '
+              'latency(n=%s) p50 %s ms / p99 %s ms' %
+              (msg['detection_hz'], 100 * (msg['detection_detected_ratio'] or 0),
+               ('%.3f' % msg['confidence_median']) if msg['confidence_median'] is not None else '--',
+               msg['target_hz'], 100 * (msg['target_detected_ratio'] or 0), msg['target_latency_samples'],
+               ('%.0f' % (1000 * msg['target_latency_p50_s'])) if msg['target_latency_p50_s'] is not None else '--',
+               ('%.0f' % (1000 * msg['target_latency_p99_s'])) if msg['target_latency_p99_s'] is not None else '--'))
+        print('states %s; faults %s' % (msg['state_distribution'], msg['fault_reasons']))
     for sub in subs:
         sub.unregister()
     return 0

@@ -469,6 +469,7 @@ bool BtControlNode::switchModeService(
   ModeBase* mode_ptr = getOrCreateMode(mode);
 
   std::shared_ptr<ActiveCall> call;
+  bool created = false;
   {
     std::lock_guard<std::mutex> guard(bt_mutex_);
     const bool active_in_flight =
@@ -493,7 +494,12 @@ bool BtControlNode::switchModeService(
       active_call_ = call;
       bt_hold_deadline_ = 0.0;
       bt_hold_active_ = false;
+      created = true;
     }
+  }
+  if (created) {
+    // 锁外调用：模式在此建立只在本次 run 需要的资源（订阅等）。
+    call->mode->onRunAllocated(call->run);
   }
 
   // 0.1s 分片等待终态（与原实现一致，期间持续检查 ros::ok）。
@@ -505,6 +511,8 @@ bool BtControlNode::switchModeService(
     call->mode->finish(ModeResult::Failure, "ROS shutdown");
     outcome = call->mode->status();
   }
+  // 合并等待者也会调用；实现必须按 run 幂等（见 mode_base.h）。
+  call->mode->onRunFinished(call->run);
 
   {
     std::lock_guard<std::mutex> guard(bt_mutex_);

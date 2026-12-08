@@ -14,9 +14,14 @@ class RingPerceptionRos : public PerceptionInterface {
   ~RingPerceptionRos() override;
   void reset() override;
   PerceptionResult latest() override;
+  // 运行期启用/停用图像与相机信息订阅（dock 只在运行期间订阅）。
+  void setActive(bool active);
  private:
+  void subscribeInputs();
   void work();
+  ros::NodeHandle nh_;
   ros::Subscriber images_,infos_;
+  std::string image_topic_,info_topic_;
   std::mutex mutex_;
   std::condition_variable ready_;
   bool stop_=false,rectified_=false;

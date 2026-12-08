@@ -85,7 +85,9 @@ ApproachMode::ApproachMode(ModeContext& ctx, const ModeTopics& topics)
       visual_(loadVisualGuidanceConfig(ctx.privateNodeHandle())),
       tag_enabled_(visual_enabled_ &&
                    ctx.privateNodeHandle().param("tag_guidance_enabled", false)),
-      tag_(loadTagGuidanceConfig(ctx.privateNodeHandle(), tag_enabled_)) {
+      tag_(loadTagGuidanceConfig(ctx.privateNodeHandle(), tag_enabled_)),
+      perception_on_demand_(
+          ctx.privateNodeHandle().param("perception_on_demand", true)) {
   arbitrate_ = tag_enabled_ &&
                ctx.privateNodeHandle().param("tag_fallback_on_loss", false);
   wait_timeout_s_ = ctx.privateNodeHandle().param("approach_wait_timeout_s", 5.0);
@@ -93,10 +95,17 @@ ApproachMode::ApproachMode(ModeContext& ctx, const ModeTopics& topics)
   if (!(wait_timeout_s_ > 0.) || !(overall_timeout_s_ > 0.)) {
     throw std::invalid_argument("approach wait/overall timeouts must be > 0");
   }
+  // 默认惰性：订阅由 onRunAllocated() 在本次 run 期间建立。
+  if (!perception_on_demand_) {
+    acquireInputs();
+  }
+}
+
+void ApproachMode::acquireInputs() {
   if (tag_enabled_) {
     // Callback only caches the detection matching the configured id.
-    tag_subscriber_ = ctx.nodeHandle().subscribe<apriltag_ros::AprilTagDetectionArray>(
-        topics.get("tag_detections", "/xiaolan/tag_detections"), 1,
+    tag_subscriber_ = ctx().nodeHandle().subscribe<apriltag_ros::AprilTagDetectionArray>(
+        topics().get("tag_detections", "/xiaolan/tag_detections"), 1,
         [this](const apriltag_ros::AprilTagDetectionArray::ConstPtr& message) {
           for (const auto& detection : message->detections) {
             if (detection.id.size() != 1 || detection.id[0] != tag_.tagId()) {
@@ -114,8 +123,8 @@ ApproachMode::ApproachMode(ModeContext& ctx, const ModeTopics& topics)
         });
   }
   if (visual_enabled_) {
-    target_subscriber_ = ctx.nodeHandle().subscribe<xiaolan_yolo_detection::XiaolanTarget>(
-        topics.get("target", "/xiaolan/target"), 1,
+    target_subscriber_ = ctx().nodeHandle().subscribe<xiaolan_yolo_detection::XiaolanTarget>(
+        topics().get("target", "/xiaolan/target"), 1,
         [this](const xiaolan_yolo_detection::XiaolanTarget::ConstPtr& message) {
           visual_.cache({static_cast<bool>(message->detected),
                          message->x_target,
@@ -123,8 +132,8 @@ ApproachMode::ApproachMode(ModeContext& ctx, const ModeTopics& topics)
                          message->header.stamp.toSec(),
                          message->header.frame_id});
         });
-    health_subscriber_ = ctx.nodeHandle().subscribe<xiaolan_yolo_detection::PerceptionStatus>(
-        topics.get("perception_status", "/xiaolan/perception_status"), 1,
+    health_subscriber_ = ctx().nodeHandle().subscribe<xiaolan_yolo_detection::PerceptionStatus>(
+        topics().get("perception_status", "/xiaolan/perception_status"), 1,
         [this](const xiaolan_yolo_detection::PerceptionStatus::ConstPtr& message) {
           VisualHealth health;
           health.state = message->state;
@@ -139,6 +148,38 @@ ApproachMode::ApproachMode(ModeContext& ctx, const ModeTopics& topics)
           health.inference_ms = message->inference_ms;
           visual_.cacheHealth(health);
         });
+  }
+}
+
+void ApproachMode::releaseInputs() {
+  tag_subscriber_.shutdown();
+  target_subscriber_.shutdown();
+  health_subscriber_.shutdown();
+}
+
+void ApproachMode::onRunAllocated(uint64_t run) {
+  if (!perception_on_demand_) {
+    return;
+  }
+  std::lock_guard<std::mutex> guard(inputs_mutex_);
+  if (inputs_run_ == run) {
+    return;
+  }
+  if (inputs_run_ != 0) {
+    releaseInputs();
+  }
+  acquireInputs();
+  inputs_run_ = run;
+}
+
+void ApproachMode::onRunFinished(uint64_t run) {
+  if (!perception_on_demand_) {
+    return;
+  }
+  std::lock_guard<std::mutex> guard(inputs_mutex_);
+  if (inputs_run_ == run) {
+    releaseInputs();
+    inputs_run_ = 0;
   }
 }
 

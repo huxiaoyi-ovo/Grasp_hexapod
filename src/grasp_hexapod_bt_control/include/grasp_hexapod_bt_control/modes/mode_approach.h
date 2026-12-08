@@ -32,6 +32,8 @@ class ApproachMode : public ModeBase {
   void resume() override;
   void pause(const std::string& reason) override;
   bool onNodeHold(const std::string& reason) override;
+  void onRunAllocated(uint64_t run) override;
+  void onRunFinished(uint64_t run) override;
 
  private:
   bool fake_ = true;           // ~approach_fake（默认 true：假实现）
@@ -58,6 +60,12 @@ class ApproachMode : public ModeBase {
   bool arb_failed_ = false;
   std::string arb_reason_;
   void arbFail(const std::string& reason);
+  // 运行期订阅（~perception_on_demand:=true 时只在本模式 run 期间持有）。
+  void acquireInputs();
+  void releaseInputs();
+  std::mutex inputs_mutex_;
+  uint64_t inputs_run_ = 0;
+  bool perception_on_demand_ = true;
 };
 
 }  // namespace modes

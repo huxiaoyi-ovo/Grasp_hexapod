@@ -75,6 +75,24 @@ void DockMode::ensureRingDock() {
       },
       pnh.param("dock_alignment_speed_m_s", 0.02));
   controller.attachDockMode(ring_dock_.get());
+  // 控制线程已创建 perception_；此后服务线程可经本标志访问它。
+  ring_ready_.store(true);
+}
+
+void DockMode::onRunAllocated(uint64_t run) {
+  (void)run;
+  if (!ring_ready_.load()) {
+    return;  // 首次 run 前 perception_ 尚不存在（start 内创建并已订阅）。
+  }
+  perception_->setActive(true);
+}
+
+void DockMode::onRunFinished(uint64_t run) {
+  (void)run;
+  if (!ring_ready_.load()) {
+    return;
+  }
+  perception_->setActive(false);
 }
 
 bool DockMode::start(const JointAngles& q_cur, std::string& reason) {

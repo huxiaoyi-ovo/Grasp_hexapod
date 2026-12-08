@@ -699,3 +699,43 @@
   - 如果确认是滞后主导，方案为步行模式下 `q_des = clip(clip(q_cand, q_des_prev±4dt), q_cur±E_max)`，用两级裁剪，不写分支。E_max 按实测总滞后定值，因为速度上限约等于 E_max/τ，且 E_max ≤0.25 rad。连续顶到上限时要告警（堵转发热）。q_des_prev 在回正、断链、切模式时同步为 q_cur；HOLD 恢复时沿用原 q_des，因为带载保持有静差。
   - 不改 command_duration_ms（servo 包只读）。
 - 追加（同日）：提交前复测工作区改动（扇区 40/32、0.20 m/s、测试与金标）。Python 4 个测试文件 126 过 / 8 失败，失败项与 12-04 记录的历史遗留问题相同。C++ 在 scratchpad 单独编译（本机 build 缓存的 conda Python 缺 em，改用 /usr/bin/python3）：climb_joint_space 5、golden_config 7、golden_trajectory 9、kinematics 1 全过；ring_native 20/21，MiddleFirstThenFourLegBodyRaise 中腿速度 31–36 > 30，在干净 HEAD 上同样失败，与本批无关。
+## 2026-11-30 ZCode 主会话（Sol）：bt_dashboard 看板重设计 + 低资源相机推流
+
+- 基线：分支 `test` @ `2b37616`；未提交。工作区另有他人未提交的 `src/docs/evidence/xiaolan_yolo_resource_20261127/post_p6_camera.launch.log`，未触碰。
+- execution_owner：Sol（2 个文件：`bt_dashboard.py` + 本日志追加；信息架构/视觉规范/相机取流策略是不可分割的设计决策，符合 ≤3 文件例外）。
+- 目标与范围：① 界面重设计为左侧图标导航 6 页（主控台/行为树/模式控制/LoRa 链路/虚拟手柄/仿真注入）+ 底部全局事件日志坞（合并 4 个日志框、来源筛选）+ CSS 令牌双主题（深色默认、localStorage 记忆、右上角切换）+ 阶段/任务/根状态去重（只在顶栏）+ 仿真注入独立成页带警示横幅与「仿真中」徽标；② 相机推流重构：优先压缩直通（彩色流是设备 MJPG，orbbec 驱动原样发 `/camera/color/image_raw/compressed`），无发布者或 3s 无帧回退 raw+cv2；画质 原画(直通/raw回退q90)/标准(480p q60)/流畅(半尺寸 q55)、帧率 2/5/8/15 运行时可切（`POST /camera_cfg`）；Tag 框图源（`~tag_image_topic`，默认 `/xiaolan/tag_detections_image`），AprilTag 未运行时禁用+409，判定=master 发布者存在性（不订阅检测话题当心跳，检测器 gate 下无订阅者不出帧），1s 守护检测器下线自动切回彩色；③ 一并修复既有 selftest 失败：重生成 `FALLBACK_TEMPLATES_JSON`（主链 46→47 节点，含 `f502e48` 加的 post-climb home）。
+- 修改文件：`src/grasp_hexapod_bt/scripts/bt_dashboard.py`（唯一代码文件）；本日志。
+- 实际运行的验证（实机 Jetson + 相机 + 临时 apriltag；`resource_profile.py` 同款 /proc 差分，60s 窗口，临时实例 `_port:=8090/8091 _lora_mode:=off`）：
+  - 基线/门槛全过：HEAD 看板空闲 1.73% → 推流 24.43%（RSS 102MB，raw 订阅相机 63.71%）；新版原画@8 直通 **3.82%**（RSS 54MB，不加载 OpenCV；相机节点 28.46%——驱动不再 MJPG 解码）；G1/G2/G3 达标（G2 目标 ≤6%，实际 -84%）。标准@8=16.83%（初测 29.6% 超标，根因=限速在解码之后，已修复为回调入口限速）、流畅@8=9.16%、原画@2=3.54%。带宽：原画 591 KB/s（设备 JPEG 质量高）、标准 282、流畅 70。
+  - G4 零订阅：无观看者时看板在 compressed/标注图/检测话题订阅者均为 0；拉流即 +1，断开 2s 内归零。
+  - G5 Tag 全链路：无检测器切换 409；拉起 `xiaolan_apriltag.launch show_window:=false` 后 `tag_available=true`、切换 200、标注图**压缩直通** 6fps/292KB/s；`rosnode kill` 检测器后 ~10s（5s 探测缓存+1s 守护）自动切回彩色且重禁用。**注意：G5f 的 apriltag CPU 采样 0.5% 是错的**——/proc cmdline 匹配到了 roslaunch 包装进程而非 `apriltag_ros_continuous_node`；检测器真实占用沿用此前实测 ~60%/核（decimate 2.0）。
+  - 离线：`py_compile` 通过；`--selftest` 全部通过（scripts 目录内、仓库根 + 完整 ROS 环境两种口径；含新增 CameraFeed 用例：直通字节一致/限速/转码尺寸/raw 回退/configure 校验/tag 守护、`/camera_cfg` 200/400/409、页面标记更新为 rail/view*/logDock/eventLog/themeBtn + 保留旧钩子）。
+  - `roslaunch --nodes joystick.launch` → `/remote_control` `/bt_dashboard` 正常；增量 `catkin_make` 通过。
+  - JS↔HTML 交叉验证：JS 全部 53 个 `getElementById` id 与全部 `data-*` 钩子在 HTML 中存在（命令/模式按钮为 JS 生成属预期）。
+  - 未运行：浏览器人工确认——本机无桌面会话，无头 Firefox 在 Jetson（无 X/无 GPU）静默失败不产出截图；已用预览服务（`~/zc_tmp/btredesign_preview.py`，假数据 8099）+ id/钩子交叉检查替代。**浅色主题与观感请用户实机确认**；`data-theme` 深色为默认。
+- 证据层级：实机（相机/apriltag 感知链路；全程未启动任何控制/执行器节点，测毕 roscore/相机已停、机器恢复会话开始时状态）。
+- 发现与未决事项：
+  1. 教训（可复用）：在本文件内做模板拼接绝不能用 `<body>`/`<style>` 这类会出现在后端字符串（如 `LoRaCodec` docstring 的 `'<body>*CK\r\n'`）里的短锚点——本次曾误删 LogBuf→JoyLink 约 985 行，靠 `git show HEAD` 逐段重建恢复；py_compile 对"内容被吞进 docstring"不报警，selftest 才暴露。
+  2. 限速必须在解码/编码之前（回调入口），否则标准/流畅档为 15Hz 全部帧付费（29.6%→16.8%）。
+  3. 原画直通带宽 591 KB/s 高于旧 cv2 q70 的 333 KB/s（设备 MJPG 质量高、零编码换带宽）；在意带宽用「标准」档。
+  4. 相机彩色压缩直通成立依赖：设备 MJPG + `enable_image_transport_plugins:=false`（launch 现值）——驱动对该组合显式 advertise `/compressed`（`ros_setup.cpp` `isMjpgColorStream` 分支），已实机确认发布者存在。
+  5. 既有未决不变：`resource_profile.py:35` 精确名 `/bt_dashboard` 仍匹配不到 `anonymous=True` 节点（本次实测用 PID）；`0.0.0.0:8080` 无鉴权；`joystick.launch` 注释与 `grasp_hexapod_msgs/README.md:53` 的"看板转发 sim_manual"表述与现状不符，未改。
+  6. 新增 ROS 参数：`~tag_image_topic`（默认 `/xiaolan/tag_detections_image`；独立 `xiaolan_apriltag.launch` 场景需 `_tag_image_topic:=/tag_detections_image`）；`~camera_quality` 语义改为 `raw|std|smooth`（旧整数 70 兼容映射 std）。
+- 下一步：用户实机浏览器验收（观感/浅色/手柄页/相机开-关-开回归）；确认后按惯例由用户决定是否 commit。
+
+## 2026-11-30 ZCode 主会话（Sol）：惰性感知链 步骤 1 开工（分支 perf/lazy-perception）
+
+- 用户批准《惰性感知链：话题级 + 进程级实施计划》。本轮只做步骤 1（话题级）；步骤 2（AprilTag 进程按需启停）待步骤 1 验收（A/B/D 组）通过后另开。
+- 基线 `test` @ `2b37616`；新分支 `perf/lazy-perception`（已检出）。工作区另有未提交改动（本文件、`post_p6_camera.launch.log`、`bt_dashboard.py`）非本批，不动。
+- execution_owner：Luna（子代理，effort high，单线程单写者；跨 grasp_hexapod_bt_control / grasp_hexapod_control / xiaolan_yolo_detection 三包 + 测试 + 文档）。合同：`/home/artrc-gflz/zc_contracts/CONTRACT_LAZY_PERCEPTION_STEP1_20261130.md`。
+- Sol 本轮写入（计划内、合同外）：`src/xiaolan_yolo_detection/tests/resource_profile.py` 加 `--proc-only`（不订阅任何话题的空闲测量模式）；新增 `tests/lazy_wake_probe.py`（mode_status→首条 perception_status / 首个 detected target / 首条 tag 的唤醒时延探针）。
+- 验收门槛（计划摘要）：空闲 yolo/3D ≤3% 单核；唤醒 p95 ≤1.0 s（首条状态）/1.5 s（首个 TARGET；步骤 2 冷唤醒 ≤1.5/4 s）；终态 1 s 内退订；闭环 e2e 4/4；实机 approach 三轮结论不变；证据目录 `src/docs/evidence/lazy_perception_<日期>/`。
+- 未做：commit/push；实机测量；步骤 2。
+
+## 2026-12-08 ZCode 主会话（Sol）：perf/lazy-perception 撤销分支拓扑并入 test
+
+- 用户要求不保留分支拓扑：上述两条 2026-11-30 条目对应的工作提交 `721e9b6` 已 cherry-pick 到 `test`（基线 `origin/test` @ `e8d9c38`，含其上 8 个新提交），本提交即为其落地。冲突仅 `CLAUDE_HANDOFF.md`（双方尾部追加，两侧条目均保留；11-30 条目现位于 12-01 条目之后，为冲突按侧保留的顺序结果）。
+- 原 `perf/lazy-perception` 分支随之删除；原提交 SHA `721e9b6`（gc 前可用 `git branch <名> 721e9b6` 找回）。本文件、`post_p6_camera.launch.log` 的追加内容随提交入库。
+- 验证：全部改动文件 `py_compile` 通过；`bt_dashboard.py --selftest` 全过（含 CameraFeed 新用例）；`catkin_make` 增量构建全过（在 origin/test 8 个新提交之上）。
+- 未推送 origin/test，由用户决定。
+- 遗留待办（沿用上文两条 11-30 条目）：① `~on_demand`/`~perception_on_demand` 默认 true 但无 launch/yaml/文档落参；② `DockMode::onRunAllocated/onRunFinished` 未按 run 判别，与 `mode_base.h` 契约不符（抢占窗口极窄）；③ 步骤 2（AprilTag 进程按需启停）与实机 A/B/D 组验收未做。

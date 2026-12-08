@@ -62,9 +62,15 @@ def validate_depth_source(depth, now, max_age):
         raise ValueError('STALE_DEPTH_STREAM')
 
 
+def inputs_needed(on_demand, *connection_counts):
+    """Whether the input subscriptions must be held this iteration."""
+    return not on_demand or any(count > 0 for count in connection_counts)
+
+
 class Target3DNode:
     def __init__(self):
         p = rospy.get_param
+        self.on_demand = bool(p('~on_demand', True))
         self.slop = float(p('~depth_sync_tolerance', .025))
         self.wait = float(p('~depth_wait_timeout', .08))
         self.timeout = float(p('~target_timeout', .5))
@@ -124,7 +130,11 @@ class Target3DNode:
         self.pub = rospy.Publisher('/xiaolan/target', XiaolanTarget, queue_size=1)
         self.diag = rospy.Publisher('/xiaolan/target_debug', String, queue_size=1)
         self.health_pub = rospy.Publisher('/xiaolan/perception_status', PerceptionStatus, queue_size=1)
-        self.subs = [
+        self.subs = [] if self.on_demand else self._make_subs()
+
+    def _make_subs(self):
+        p = rospy.get_param
+        return [
             rospy.Subscriber(p('~detection_topic', '/xiaolan/detection'), XiaolanDetection, self.detection_cb, queue_size=1),
             rospy.Subscriber(p('~aligned_depth_topic', '/camera/depth/image_raw'), Image, self.depth_cb, queue_size=1, buff_size=2**24),
             rospy.Subscriber(p('~aligned_info_topic', '/camera/depth/camera_info'), CameraInfo, self.aligned_cb, queue_size=1),

@@ -815,3 +815,4 @@
 - 测试：新增 `test/test_walk_guard.cpp`（6 项：滞后舵机不截断不误报、1–8 帧任意延迟不误报、大腿/膝卡死 1.5 s 内判失步且冻结在反馈、腿塌判失步、HOLD 暂停恢复不误报、回正+攀爬整链守卫开/关逐帧一致）；golden_trajectory/kinematics/config 通过；伪硬件端到端 drive/drive2 通过（守卫开）。
 - motion_diag_analyze.py：按 preflight.json 的 bt 参数（或数据推断）识别守卫，限幅统计/结论随之切换。
 - 上机：`git pull && ./build_release.sh`；先架空 0.10→0.20 m/s，再落地。若日志出现 "Walk tracking fault" 需先 home。未做：舵机节点流水线（只读包）、command_duration_ms、步态时钟降速、步态参数。
+- 2026-12-08 已推送 origin/test（ca2be39..03c7ee8，含 dc103f1、537a384 两条交接记录）。

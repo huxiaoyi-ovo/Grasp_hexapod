@@ -50,6 +50,9 @@
   <arg name="max_linear_speed" default="0.30"/>
   <arg name="max_yaw_rate" default="1.55"/>
   <arg name="remote_rate_hz" default="30.0"/>
+  <!-- false = 不启动遥控节点（只留 joy_node）。motion_diag.py 等自动测试用：
+       避免遥控节点空闲时往 /cmd_vel 发零速度，以及 X/Y/LB/START 在测试中触发攀爬/对接。 -->
+  <arg name="start_remote" default="true"/>
 
   <!-- 导航/IMU/对接输入（话题名统一在 config/mode_topics.yaml 配置）。 -->
   <arg name="max_pose_age" default="0.5"/>
@@ -99,7 +102,7 @@
   </node>
 
   <!-- 遥控器节点：/joy → switch_mode / gripper_act 服务 + /cmd_vel。 -->
-  <node pkg="grasp_hexapod_bt_control" type="remote_control_node"
+  <node if="$(arg start_remote)" pkg="grasp_hexapod_bt_control" type="remote_control_node"
         name="grasp_hexapod_remote_control" output="screen">
     <param name="button_a" value="$(arg button_a)"/>
     <param name="button_b" value="$(arg button_b)"/>

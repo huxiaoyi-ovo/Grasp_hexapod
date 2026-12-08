@@ -776,3 +776,13 @@
 - 新增 `fault_bound.py` → `out/fault_bound.json`：对 22301 个支撑姿态，|τ|≤1.67、0≤Fz≤mg、|Fxy|≤1.5·Fz、准静态，顶点枚举求各截面分量上限。最大值：大腿近端 |Mb| 4.84、大腿 T 5.67、小腿 T 4.04、胫杆近端 |Mb| 4.63、弯角 |Mb| 3.93、髋座 |M| 7.26 N·m，足/髋座 |F| 71.5 N，胫杆轴压 71 N。
 - 正常工况包络（持续 0.5 s）Kp100 / Kp50：大腿近端 |Mb| 2.38/1.81，大腿 T 1.47/1.18，小腿 T 0.98/1.12，小腿远端 |Mb| 2.36/1.52，胫杆近端 |Mb| 2.38/1.54，弯角 |Mb| 2.14/1.47，髋座 |M| 2.39/1.85 N·m；足 29.7/27.4 N，胫杆轴压 27.2/24.8 N。弯角弯矩小于近端，不是控制截面。左后踝持续力矩 Kp100 2.35、Kp50 1.52 N·m。
 - 重跑顺序：`run_all.sh` → `link_load_stats.py` → `link_load_stats.py kp50`（需先 `run_sens2.sh` 与 kp50_walk）→ `link_load_cases.py` → `fault_bound.py` → `report/figures.py` → `report/build.py`。
+
+## 2026-12-08 Claude Code（Sol）：实机运动诊断程序 motion_diag（本地提交，未推送）
+- execution_owner：Sol 实现；Luna（haiku，low）只做"自动起 launch 失败路径"验证。外部审查：agy（Gemini 4 Neon High）三轮，conversation 335dbe73-8fb8-45d4-8780-adc892a32323。
+- 一键入口：工作空间根目录 `./motion_diag.sh`（source 环境 + OPENBLAS/OMP 单线程）。程序自己 roslaunch `control_only.launch start_remote:=false start_dock_perception:=false servo_diagnostics:=true`，自检 → 录包 → home → walk → 按计划发 /cmd_vel（直行/横移/斜行/原地转/组合，quick 2 档 / full 4 档，最高 0.20 m/s）→ 停步 → 存包 → 关控制链 → 自动分析。空载 noload.bag、负载 load.bag 各一个，结果在 `~/motion_diag/<时间>/`。舵机节点在空载→负载之间不重启（重启会整板卸力，见 servo_side_node.cpp:130）。
+- 改动：`grasp_hexapod_bt_control/scripts/motion_diag.py`、`motion_diag_analyze.py`（新）；`control_only.launch` 加 `start_remote`（默认 true，不影响原用法）；CMakeLists 安装两个脚本；根目录 `motion_diag.sh`。grasp_hexapod_servo 未动，控制律未动。
+- 急停：回车 / Ctrl-C / 手柄任意键 → 持续零速 + 续 /grasp_hexapod/hold_motion 租约冻结（home 期间同样冻结）；人回车后落腿结束。测试时不起遥控节点（它空闲也发零 /cmd_vel，且 X/Y/LB/START 会触发攀爬/对接）。
+- **关键发现（代码推导，待实机数据确认）**：walk 模式六条腿都走 joint_override，单帧限幅相对反馈 q_cur，所以每帧步长 ≈ v·(dt+L)，控制器允许的关节速度上限 = 4/(1+L/dt) rad/s：L=35 ms → 1.95，66 ms → 1.33，100 ms → 1.0；摆动规划 3 rad/s。实机延迟 ≥35 ms 时控制器即截断摆动腿（算法侧限速）。报告直接给出实测 L 与此上限。
+- 验证：py_compile；伪硬件端到端（roscore + 两块伪舵机板（一拍延迟、限速 5/3 rad/s、rm 2% 读失败）+ 真编译的 bt_control_node + pexpect 操作员）：完整空载+负载（含组间跳过）通过、急停冻结→落腿通过；Luna 验证无硬件时自动 launch 60 s 失败 → 提示 + 手动命令 → q 退出、无残留进程。伪硬件测出 L 55–58 ms（真值 33–66 ms）。未上实机。
+- 实机前：在机器人上 `git pull` 后 `./build_release.sh`（launch 新参数需要编译后的 devel 环境），然后 `./motion_diag.sh`。
+- 未做（用户决定收窄范围）：舵机直驱表征、三足静立力矩、bt_control 诊断话题、温度读取、总线频率扫描。

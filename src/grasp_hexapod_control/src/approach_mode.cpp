@@ -19,6 +19,14 @@ std::vector<double> linspace(double start, double stop, int count) {
   return values;
 }
 
+// 抬腿鼓包 b(u)=16u^2(1-u)^2：b(0)=b(1)=0，b(0.5)=1，两端速度为零、加速度不为零
+// （离地更果断）。liftBumpRate 为 db/dt = 32u(1-u)(1-2u)/T。
+double liftBump(double u) { return 16.0 * u * u * (1.0 - u) * (1.0 - u); }
+
+double liftBumpRate(double u, double duration) {
+  return 32.0 * u * (1.0 - u) * (1.0 - 2.0 * u) / duration;
+}
+
 }  // namespace
 
 ApproachMode::ApproachMode(GraspController* controller) : controller_(controller) {}
@@ -41,7 +49,7 @@ void ApproachMode::initFromController() {
     gaits_[leg] = true;
   }
 
-  transfer_frames_ = std::max(1, static_cast<int>(std::lround(0.050 / controller->dt)));
+  transfer_frames_ = std::max(1, static_cast<int>(std::lround((1.0 / 30.0) / controller->dt)));
   transfer_duration_ = transfer_frames_ * controller->dt;
 
   swing_start_base_ = controller->foot_init_base;
@@ -511,10 +519,9 @@ void ApproachMode::hermiteQuintic(const Vector3d& q0, const Vector3d& q1,
 void ApproachMode::swingJointState(int leg, double u, Vector3d* q, Vector3d* dq) const {
   hermiteQuintic(swing_q_start_[leg], swing_q_end_[leg], swing_qd_start_[leg],
                  swing_qd_end_[leg], phase_duration_, u, q, dq);
-  // b(u)=64u^3(1-u)^3：b(0)=b(1)=0，两端速度、加速度为零，b(0.5)=1。
-  const double bump = 64.0 * std::pow(u, 3) * std::pow(1.0 - u, 3);
-  const double bump_rate =
-      192.0 * u * u * (1.0 - u) * (1.0 - u) * (1.0 - 2.0 * u) / phase_duration_;
+  // b(u)=16u^2(1-u)^2：b(0)=b(1)=0，两端速度为零、加速度不为零，b(0.5)=1。
+  const double bump = liftBump(u);
+  const double bump_rate = liftBumpRate(u, phase_duration_);
   (*q)[1] += swing_lift_amplitude_[leg] * bump;
   (*dq)[1] += swing_lift_amplitude_[leg] * bump_rate;
 }
@@ -565,7 +572,7 @@ bool ApproachMode::planSwing(const std::vector<int>& swing_indices) {
       Vector3d dq_unused;
       hermiteQuintic(q_start, q_end, qd_start, qd_end, phase_duration_, u,
                      &q_base_samples[sample], &dq_unused);
-      bump_samples[sample] = 64.0 * std::pow(u, 3) * std::pow(1.0 - u, 3);
+      bump_samples[sample] = liftBump(u);
     }
     Vector3d q_mid;
     Vector3d dq_unused;
@@ -606,8 +613,7 @@ bool ApproachMode::planSwing(const std::vector<int>& swing_indices) {
       Vector3d q_unused;
       hermiteQuintic(q_start, q_end, qd_start, qd_end, phase_duration_, u, &q_unused,
                      &base_rate[sample]);
-      bump_rate[sample] = 192.0 * u * u * (1.0 - u) * (1.0 - u) * (1.0 - 2.0 * u) /
-                          phase_duration_;
+      bump_rate[sample] = liftBumpRate(u, phase_duration_);
     }
     const auto peak_speed = [&](double lift_amplitude) {
       double peak = 0.0;

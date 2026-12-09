@@ -37,6 +37,16 @@ TRIPOD_A_INDICES = np.array([0, 1, 5], dtype=np.int64)  # lb, lf, rm
 TRIPOD_B_INDICES = np.array([2, 3, 4], dtype=np.int64)  # lm, rb, rf
 
 
+def _lift_bump(u):
+    # 抬腿鼓包 b(u)=16u^2(1-u)^2：b(0)=b(1)=0，b(0.5)=1，两端速度为零、加速度不为零。
+    return 16.0 * u**2 * (1.0 - u) ** 2
+
+
+def _lift_bump_rate(u, duration):
+    # db/dt = 32u(1-u)(1-2u)/T
+    return 32.0 * u * (1.0 - u) * (1.0 - 2.0 * u) / duration
+
+
 @dataclass
 class ApproachPlan:
     """当前自动接近目标和执行状态。"""
@@ -90,11 +100,11 @@ class ApproachMode:
         self.phase_duration = 0.50
         self.phase_time = 0.0
 
-        # 共同支撑目标为50 ms，并量化到最接近的整数控制帧：
-        # 60 Hz为3帧，30 Hz为2帧，避免频率变化时缓冲时间直接翻倍。
+        # 共同支撑目标为1/30 s，并量化到最接近的整数控制帧：
+        # 60 Hz为2帧，30 Hz为1帧，避免频率变化时缓冲时间直接翻倍。
         self.transfer_frames = max(
             1,
-            int(round(0.050 / self.dt)),
+            int(round((1.0 / 30.0) / self.dt)),
         )
         self.transfer_duration = self.transfer_frames * self.dt
         self.transfer_time = 0.0
@@ -665,12 +675,9 @@ class ApproachMode:
             self.phase_duration,
             u,
         )
-        # b(u)=64u^3(1-u)^3：b(0)=b(1)=0，两端速度、加速度为零，b(0.5)=1。
-        bump = 64.0 * u**3 * (1.0 - u) ** 3
-        bump_rate = (
-            192.0 * u**2 * (1.0 - u) ** 2 * (1.0 - 2.0 * u)
-            / self.phase_duration
-        )
+        # b(u)=16u^2(1-u)^2：b(0)=b(1)=0，两端速度为零、加速度不为零，b(0.5)=1。
+        bump = _lift_bump(u)
+        bump_rate = _lift_bump_rate(u, self.phase_duration)
         q = q.copy()
         dq = dq.copy()
         q[1] += self.swing_lift_amplitude[leg] * bump
@@ -729,7 +736,7 @@ class ApproachMode:
                 duration,
                 ground_check_u[:, np.newaxis],
             )
-            bump = 64.0 * ground_check_u**3 * (1.0 - ground_check_u) ** 3
+            bump = _lift_bump(ground_check_u)
             q_mid, _ = self._hermite_quintic(
                 q_start, q_end, qd_start, qd_end, duration, 0.5
             )
@@ -773,10 +780,7 @@ class ApproachMode:
                 duration,
                 speed_u[:, np.newaxis],
             )
-            bump_rate = (
-                192.0 * speed_u**2 * (1.0 - speed_u) ** 2
-                * (1.0 - 2.0 * speed_u) / duration
-            )
+            bump_rate = _lift_bump_rate(speed_u, duration)
 
             def peak_speed(lift_amplitude):
                 rate = base_rate.copy()

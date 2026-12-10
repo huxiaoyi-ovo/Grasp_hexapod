@@ -16,7 +16,14 @@ constexpr double kCollisionMargin = 0.003;
 constexpr double kBodyCollisionRadius = 0.097;
 constexpr double kBodyCollisionZMin = 0.0;
 constexpr double kBodyCollisionZMax = 0.121;
-constexpr double kWorkspaceBetaLimit = 30.0 * M_PI / 180.0;
+// 按 kLegNames (lb, lf, lm, rb, rf, rm) 的分腿髋偏航安全扇区（rad）。
+// 前后腿在 Q_STAND 预偏 10° 的外展侧放宽到 40°，内侧与中腿取 32°。
+constexpr double kWorkspaceBetaLower[kLegCount] = {
+    -40.0 * M_PI / 180.0, -32.0 * M_PI / 180.0, -32.0 * M_PI / 180.0,
+    -32.0 * M_PI / 180.0, -40.0 * M_PI / 180.0, -32.0 * M_PI / 180.0};
+constexpr double kWorkspaceBetaUpper[kLegCount] = {
+    32.0 * M_PI / 180.0, 40.0 * M_PI / 180.0, 32.0 * M_PI / 180.0,
+    40.0 * M_PI / 180.0, 32.0 * M_PI / 180.0, 32.0 * M_PI / 180.0};
 constexpr double kWorkspaceNumericalTolerance = 1e-9;
 
 // 攀爬准备过渡（行走站姿 -> Q_CLIMB_PREP）的冻结参数。
@@ -438,7 +445,8 @@ std::array<bool, 6> GraspController::workspaceFeasible(
         (z <= boundary_z_last + kWorkspaceNumericalTolerance) &&
         (rho >= rho_min - kWorkspaceNumericalTolerance) &&
         (rho <= rho_max + kWorkspaceNumericalTolerance) &&
-        (std::abs(beta) <= kWorkspaceBetaLimit + kWorkspaceNumericalTolerance);
+        (beta >= kWorkspaceBetaLower[leg] - kWorkspaceNumericalTolerance) &&
+        (beta <= kWorkspaceBetaUpper[leg] + kWorkspaceNumericalTolerance);
   }
   return feasible;
 }
@@ -453,9 +461,9 @@ FootPositions GraspController::projectWorkspace(
     const Vector3d& hip = foot_positions_hip[leg];
     const double z = std::max(boundary_z_first,
                              std::min(boundary_z_last, hip.z()));
-    const double beta =
-        std::max(-kWorkspaceBetaLimit,
-                 std::min(kWorkspaceBetaLimit, std::atan2(hip.y(), hip.x())));
+    const double beta = std::max(
+        kWorkspaceBetaLower[leg],
+        std::min(kWorkspaceBetaUpper[leg], std::atan2(hip.y(), hip.x())));
     double rho = hip.head<2>().norm();
     const double rho_min =
         interpMonotonic(z, workspace_boundary.z, workspace_boundary.rho_min);
@@ -868,6 +876,21 @@ void GraspController::setMode(const std::string& next_mode) {
   }
   mode = next_mode;
   joint_override = {};
+  resetWalkGuard();
+  approach_mode.clearOverrideState();
+}
+
+void GraspController::resetWalkGuard() {
+  walk_guard_fault = false;
+  clearWalkGuardHistory();
+  last_walk_tracking_error = 0.0;
+}
+
+void GraspController::clearWalkGuardHistory() {
+  walk_guard_history_.clear();
+  walk_guard_cur_history_.clear();
+  walk_guard_over_count_ = 0;
+  walk_guard_prev_frame_ = false;
 }
 
 void GraspController::enterClimb(const JointAngles& q_cur,
@@ -962,6 +985,19 @@ JointAngles GraspController::update(const JointAngles& q_cur,
                                     const NavigationState* navigation_state,
                                     const DockRobotState* dock_robot_state) {
   joint_override = {};
+  // 上一帧是否为守卫帧；本帧任何提前返回（对接、失步冻结）都使下一帧重新从反馈起步。
+  const bool guard_prev_frame = walk_guard_prev_frame_;
+  walk_guard_prev_frame_ = false;
+  const bool guard_mode = walk_guard.enabled &&
+                          mission.state == MissionStateMachine::kIdle &&
+                          mode == kApproach;
+  if (!guard_mode) {
+    clearWalkGuardHistory();
+  }
+  if (guard_mode && walk_guard_fault) {
+    // 已判定失步：目标冻结在上一帧，步态不再推进，直到壳层切模式/回正。
+    return q_des;
+  }
   if (mission.state != MissionStateMachine::kIdle) {
     last_mode_result = mission.update(q_cur, navigation_state);
   } else if (mode == kApproach) {
@@ -1007,7 +1043,22 @@ JointAngles GraspController::update(const JointAngles& q_cur,
     throw ConfigError("Unknown control mode: " + mode);
   }
 
-  const JointAngles q_result = calJointPoses(q_cur);
+  const bool guard_frame = guard_mode && !reset_active && !climb_prep_active &&
+                           !climb_prep_posture_held;
+  // 只有上一帧也是守卫帧时，成员 q_des 才是"上一帧发出的步态目标"，才以它为限速基准；
+  // 切入步态的第一帧（回正结束、模式切换、对接返回等）沿用旧的相对反馈限幅。
+  walk_guard_frame_ = guard_frame && guard_prev_frame;
+  JointAngles q_result = calJointPoses(q_cur);
+  walk_guard_frame_ = false;
+  walk_guard_prev_frame_ = guard_frame;
+  if (!guard_frame) {
+    // 回正/攀爬准备帧（含回正结束那一帧）不进入失步判定，历史从下一守卫帧重新积累。
+    walk_guard_history_.clear();
+    walk_guard_cur_history_.clear();
+    walk_guard_over_count_ = 0;
+  } else {
+    q_result = applyWalkGuardFault(q_cur, q_result);
+  }
   if (mode == kClimb && climb_mode.state == ClimbState::Done) {
     // 实际完成攀爬后，用公共 DLS 的最新末帧覆盖默认快照。
     climb_terminal_q = q_result;
@@ -1018,6 +1069,9 @@ JointAngles GraspController::update(const JointAngles& q_cur,
 JointAngles GraspController::calJointPoses(const JointAngles& q_cur) {
   last_update_velocity_limit_clip_count = 0;
   last_update_collision_guard_hold_count = 0;
+  last_update_envelope_clip_count = 0;
+  // 上一帧发出的目标（守卫分支的速度限幅基准）。
+  const JointAngles q_des_prev = q_des;
 
   // 每个控制周期更新。
   foot_current_hip = kinematic.forward(q_cur);
@@ -1114,6 +1168,23 @@ JointAngles GraspController::calJointPoses(const JointAngles& q_cur) {
     for (int joint = 0; joint < kJointCount; ++joint) {
       double value = std::max(lower[leg][joint],
                               std::min(upper[leg][joint], q_candidate[leg][joint]));
+      if (walk_guard_frame_ && std::isfinite(q_des_prev[leg][joint])) {
+        // 行走守卫：速度限幅相对上一帧目标，再用相对反馈的硬包络兜底。
+        const double base = q_des_prev[leg][joint];
+        const double step = walk_guard.rate_limit * dt;
+        if (std::abs(value - base) > step) {
+          ++last_update_velocity_limit_clip_count;
+        }
+        value = std::max(base - step, std::min(base + step, value));
+        const double env = walk_guard.envelope;
+        if (std::abs(value - q_cur[leg][joint]) > env) {
+          ++last_update_envelope_clip_count;
+        }
+        value = std::max(q_cur[leg][joint] - env,
+                         std::min(q_cur[leg][joint] + env, value));
+        q_candidate[leg][joint] = value;
+        continue;
+      }
       // 舵机能力兜底: 单帧关节增量限幅。
       const double step = velocity_limit[leg][joint] * dt;
       if (std::abs(value - q_cur[leg][joint]) > step) {
@@ -1138,6 +1209,93 @@ JointAngles GraspController::calJointPoses(const JointAngles& q_cur) {
   last_update_collision_guard_hold_count = held ? 1 : 0;
   q_des = accepted;
   return q_des;
+}
+
+JointAngles GraspController::applyWalkGuardFault(const JointAngles& q_cur,
+                                                 const JointAngles& q_result) {
+  const int lag = std::max(1, walk_guard.lag_frames);
+  const int window = std::max(2, walk_guard.stall_window_frames);
+  // 1) 延迟对齐的跟踪误差：q_cur 应接近 lag 帧前发出的目标（反馈持续偏离，如腿塌、舵机掉电）。
+  Eigen::Array<double, kLegCount, kJointCount> lag_error =
+      Eigen::Array<double, kLegCount, kJointCount>::Zero();
+  if (static_cast<int>(walk_guard_history_.size()) >= lag) {
+    const JointAngles& reference =
+        walk_guard_history_[walk_guard_history_.size() - static_cast<std::size_t>(lag)];
+    for (int leg = 0; leg < kLegCount; ++leg) {
+      for (int joint = 0; joint < kJointCount; ++joint) {
+        lag_error(leg, joint) = std::abs(q_cur[leg][joint] - reference[leg][joint]);
+      }
+    }
+  }
+  last_walk_tracking_error = lag_error.maxCoeff();
+  walk_guard_over_count_ =
+      last_walk_tracking_error > walk_guard.fault_error ? walk_guard_over_count_ + 1 : 0;
+  const bool lag_fault = walk_guard_over_count_ >= std::max(1, walk_guard.fault_frames);
+
+  // 2) 卡死：目标明显在动、反馈几乎不动（腿被挡住、舵机堵转）。反馈取最近 window 帧
+  //    [k-window+1, k]；目标只取其中 [k-window+1, k-max_lag]。延迟 δ ≤ max_lag 时，
+  //    反馈窗口对应的目标区间 [k-window+1-δ, k-δ] 覆盖后者，纯延迟不会误报。
+  walk_guard_cur_history_.push_back(q_cur);
+  Eigen::Array<bool, kLegCount, kJointCount> stalled;
+  stalled.setConstant(false);
+  bool stall_fault = false;
+  const int max_lag = std::max(0, std::min(window - 2, walk_guard.stall_max_lag_frames));
+  if (static_cast<int>(walk_guard_cur_history_.size()) >= window &&
+      static_cast<int>(walk_guard_history_.size()) >= window - 1) {
+    // history_ 末项是 k-1 帧的目标：帧 f 对应 history_[nd - k + f]。
+    const std::size_t nd = walk_guard_history_.size();
+    const std::size_t nc = walk_guard_cur_history_.size();
+    for (int leg = 0; leg < kLegCount; ++leg) {
+      for (int joint = 0; joint < kJointCount; ++joint) {
+        double des_lo = 1e9, des_hi = -1e9;
+        for (int back = max_lag; back <= window - 1; ++back) {
+          const double d =
+              back == 0 ? q_result[leg][joint]
+                        : walk_guard_history_[nd - static_cast<std::size_t>(back)][leg][joint];
+          des_lo = std::min(des_lo, d);
+          des_hi = std::max(des_hi, d);
+        }
+        double cur_lo = 1e9, cur_hi = -1e9;
+        for (int back = 0; back < window; ++back) {
+          const double c =
+              walk_guard_cur_history_[nc - 1 - static_cast<std::size_t>(back)][leg][joint];
+          cur_lo = std::min(cur_lo, c);
+          cur_hi = std::max(cur_hi, c);
+        }
+        const double des_range = des_hi - des_lo;
+        if (des_range > walk_guard.stall_min_motion &&
+            cur_hi - cur_lo < walk_guard.stall_ratio * des_range) {
+          stalled(leg, joint) = true;
+          stall_fault = true;
+        }
+      }
+    }
+  }
+
+  if (lag_fault || stall_fault) {
+    // 失步：冻结目标。出问题的关节冻结在当前反馈（不再顶）；其余关节停在上一帧目标
+    // （不反向急刹）。之后各帧 update 直接返回该 q_des，直到切模式/回正。
+    walk_guard_fault = true;
+    JointAngles frozen = walk_guard_history_.empty() ? q_result : walk_guard_history_.back();
+    for (int leg = 0; leg < kLegCount; ++leg) {
+      for (int joint = 0; joint < kJointCount; ++joint) {
+        if (stalled(leg, joint) ||
+            (lag_fault && lag_error(leg, joint) > walk_guard.fault_error)) {
+          frozen[leg][joint] = q_cur[leg][joint];
+        }
+      }
+    }
+    q_des = frozen;
+    clearWalkGuardHistory();
+    return q_des;
+  }
+  walk_guard_history_.push_back(q_result);
+  const int keep = std::max(window, lag);
+  while (static_cast<int>(walk_guard_history_.size()) > keep) walk_guard_history_.pop_front();
+  while (static_cast<int>(walk_guard_cur_history_.size()) > keep) {
+    walk_guard_cur_history_.pop_front();
+  }
+  return q_result;
 }
 
 }  // namespace grasp_hexapod_control_cpp

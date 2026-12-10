@@ -17,7 +17,7 @@ SRCS=(
   src/control.cpp
 )
 mkdir -p "$BUILD_DIR"
-for test_name in kinematics_golden golden_trajectory golden_config; do
+for test_name in kinematics_golden golden_trajectory golden_config walk_guard knee_sag_comp; do
   extra=()
   if [ "$test_name" = "golden_config" ]; then
     extra+=("-DGRASP_DESCRIPTION_MESH_DIR=\"$MESH\"")

@@ -24,6 +24,8 @@ class SpinSearchMode : public ModeBase {
   std::optional<ModeOutcome> checkTerminal() override;
   void resume() override;
   bool onNodeHold(const std::string& reason) override;
+  void onRunAllocated(uint64_t run) override;
+  void onRunFinished(uint64_t run) override;
 
  private:
   double fake_duration_s_ = 5.0;
@@ -33,6 +35,12 @@ class SpinSearchMode : public ModeBase {
   ros::Subscriber target_subscriber_;
   ros::Subscriber health_subscriber_;
   double failure_started_at_ = 0.0;
+  // 运行期订阅（~perception_on_demand:=true 时只在本模式 run 期间持有）。
+  void acquireInputs();
+  void releaseInputs();
+  std::mutex inputs_mutex_;
+  uint64_t inputs_run_ = 0;
+  bool perception_on_demand_ = true;
 };
 
 }  // namespace modes

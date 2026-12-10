@@ -1,4 +1,7 @@
 <launch>
+  <!-- 注意：本入口启动 RingControlNode，未接行走跟踪守卫、膝补偿、步态时序参数
+       （walk_guard_* / walk_knee_sag_* / walk_phase_duration 等），实机行走统一用
+       run_real_cpp.launch。 -->
   <!-- 独立圆环C++链路：joy -> run_real_ring_cpp（含圆环识别线程）-> C++ Servo。
        不启动Python控制/感知节点、AprilTag或image_proc；原run_real_cpp.launch保持独立。 -->
 
@@ -18,6 +21,7 @@
   <arg name="right_port" default="/dev/ttyACM0"/>
   <!-- 舵机指令下发频率与单帧指令时长（毫秒）。 -->
   <arg name="servo_rate_hz" default="30.0"/>
+  <!-- 舵机 MOVE_TIME 插补（ms），全局影响行走/攀爬/对接；20 ms 仅作行走实机 A/B（command_duration_ms:=20），未验证前不改默认 -->
   <arg name="command_duration_ms" default="33"/>
   <!-- 舵机诊断信息开关。 -->
   <arg name="servo_diagnostics" default="false"/>
@@ -89,7 +93,7 @@
   <!-- 默认沿用外部PoseStamped导航源；显式启用后由双RTK/IMU适配节点生成。 -->
   <!-- 本机与"小蓝"（目标车）的 RTK fix 话题。 -->
   <!-- 导航平移/升降限速。 -->
-  <arg name="max_linear_speed" default="0.30"/>
+  <arg name="max_linear_speed" default="0.20"/>
   <arg name="max_vertical_speed" default="0.02"/>
   <!-- 导航位姿/边界输入的新鲜度门限。 -->
   <arg name="max_pose_age" default="0.5"/>

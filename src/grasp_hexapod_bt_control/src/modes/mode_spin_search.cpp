@@ -15,10 +15,19 @@ SpinSearchMode::SpinSearchMode(ModeContext& ctx, const ModeTopics& topics)
           "spin_search_fake_duration_s", 5.0)),
       visual_enabled_(
           ctx.privateNodeHandle().param("visual_guidance_enabled", false)),
-      visual_(loadVisualGuidanceConfig(ctx.privateNodeHandle())) {
+      visual_(loadVisualGuidanceConfig(ctx.privateNodeHandle())),
+      perception_on_demand_(
+          ctx.privateNodeHandle().param("perception_on_demand", true)) {
+  // 默认惰性：订阅由 onRunAllocated() 在本次 run 期间建立。
+  if (!perception_on_demand_) {
+    acquireInputs();
+  }
+}
+
+void SpinSearchMode::acquireInputs() {
   if (visual_enabled_) {
-    target_subscriber_ = ctx.nodeHandle().subscribe<xiaolan_yolo_detection::XiaolanTarget>(
-        topics.get("target", "/xiaolan/target"), 1,
+    target_subscriber_ = ctx().nodeHandle().subscribe<xiaolan_yolo_detection::XiaolanTarget>(
+        topics().get("target", "/xiaolan/target"), 1,
         [this](const xiaolan_yolo_detection::XiaolanTarget::ConstPtr& message) {
           visual_.cache({static_cast<bool>(message->detected),
                          message->x_target,
@@ -26,8 +35,8 @@ SpinSearchMode::SpinSearchMode(ModeContext& ctx, const ModeTopics& topics)
                          message->header.stamp.toSec(),
                          message->header.frame_id});
         });
-    health_subscriber_ = ctx.nodeHandle().subscribe<xiaolan_yolo_detection::PerceptionStatus>(
-        topics.get("perception_status", "/xiaolan/perception_status"), 1,
+    health_subscriber_ = ctx().nodeHandle().subscribe<xiaolan_yolo_detection::PerceptionStatus>(
+        topics().get("perception_status", "/xiaolan/perception_status"), 1,
         [this](const xiaolan_yolo_detection::PerceptionStatus::ConstPtr& message) {
           VisualHealth health;
           health.state = message->state;
@@ -42,6 +51,37 @@ SpinSearchMode::SpinSearchMode(ModeContext& ctx, const ModeTopics& topics)
           health.inference_ms = message->inference_ms;
           visual_.cacheHealth(health);
         });
+  }
+}
+
+void SpinSearchMode::releaseInputs() {
+  target_subscriber_.shutdown();
+  health_subscriber_.shutdown();
+}
+
+void SpinSearchMode::onRunAllocated(uint64_t run) {
+  if (!perception_on_demand_) {
+    return;
+  }
+  std::lock_guard<std::mutex> guard(inputs_mutex_);
+  if (inputs_run_ == run) {
+    return;
+  }
+  if (inputs_run_ != 0) {
+    releaseInputs();
+  }
+  acquireInputs();
+  inputs_run_ = run;
+}
+
+void SpinSearchMode::onRunFinished(uint64_t run) {
+  if (!perception_on_demand_) {
+    return;
+  }
+  std::lock_guard<std::mutex> guard(inputs_mutex_);
+  if (inputs_run_ == run) {
+    releaseInputs();
+    inputs_run_ = 0;
   }
 }
 

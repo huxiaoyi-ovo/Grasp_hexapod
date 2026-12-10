@@ -327,6 +327,72 @@ BtControlNode::BtControlNode(ros::NodeHandle& nh, ros::NodeHandle& pnh)
   loadParameters(pnh);
   // rate 参数在 loadParameters 后才确定；控制器 dt 与之一致。
   controller_->dt = 1.0 / rate_hz_;
+  // 行走跟踪守卫（见 control.h WalkTrackingGuard）：实测反馈滞后 ~100 ms 时，
+  // 旧"相对反馈"限幅把关节压到 ~1.2 rad/s；守卫改以上一帧目标限速 + 相对反馈硬包络
+  // + 延迟对齐的失步检测。~walk_tracking_guard:=false 恢复旧行为。
+  {
+    auto& guard = controller_->walk_guard;
+    guard.enabled = pnh.param("walk_tracking_guard", true);
+    guard.rate_limit = pnh.param("walk_guard_rate_limit", guard.rate_limit);
+    guard.envelope = pnh.param("walk_guard_envelope", guard.envelope);
+    guard.lag_frames = pnh.param("walk_guard_lag_frames", guard.lag_frames);
+    guard.fault_error = pnh.param("walk_guard_fault_error", guard.fault_error);
+    guard.fault_frames = pnh.param("walk_guard_fault_frames", guard.fault_frames);
+    guard.stall_window_frames =
+        pnh.param("walk_guard_stall_window_frames", guard.stall_window_frames);
+    guard.stall_max_lag_frames =
+        pnh.param("walk_guard_stall_max_lag_frames", guard.stall_max_lag_frames);
+    guard.stall_min_motion = pnh.param("walk_guard_stall_min_motion", guard.stall_min_motion);
+    guard.stall_ratio = pnh.param("walk_guard_stall_ratio", guard.stall_ratio);
+    if (!(guard.rate_limit > 0.0 && guard.rate_limit <= 8.0) ||
+        !(guard.envelope >= 4.0 / rate_hz_ && guard.envelope <= 1.0) ||
+        guard.lag_frames < 1 || guard.lag_frames > 10 ||
+        !(guard.fault_error > 0.0 && guard.fault_error <= 1.0) ||
+        !(guard.fault_error < guard.envelope) ||
+        guard.fault_frames < 1 || guard.fault_frames > 30 ||
+        guard.stall_window_frames < 5 || guard.stall_window_frames > 90 ||
+        guard.stall_max_lag_frames < 0 ||
+        guard.stall_max_lag_frames > guard.stall_window_frames - 5 ||
+        !(guard.stall_min_motion > 0.05 && guard.stall_min_motion <= 1.0) ||
+        !(guard.stall_ratio > 0.0 && guard.stall_ratio < 1.0)) {
+      throw ConfigError("walk_guard_* parameters out of range");
+    }
+    ROS_INFO("Walk tracking guard %s: rate_limit=%.2f rad/s envelope=%.3f rad "
+             "lag_frames=%d fault=%.3f rad x %d frames stall=%d frames(lag<=%d)/%.2f rad/%.2f",
+             guard.enabled ? "ON" : "OFF", guard.rate_limit, guard.envelope,
+             guard.lag_frames, guard.fault_error, guard.fault_frames,
+             guard.stall_window_frames, guard.stall_max_lag_frames, guard.stall_min_motion,
+             guard.stall_ratio);
+  }
+
+  // 支撑腿膝关节负载下垂前馈（默认关闭，见 ApproachMode::KneeSagComp）。
+  {
+    auto& comp = controller_->approach_mode.knee_sag_comp;
+    comp.enabled = pnh.param("walk_knee_sag_comp", false);
+    comp.ref_deg = pnh.param("walk_knee_sag_ref_deg", comp.ref_deg);
+    comp.gain = pnh.param("walk_knee_sag_gain", comp.gain);
+    if (!(comp.ref_deg >= 0.0 && comp.ref_deg <= 6.0) ||
+        !(comp.gain >= 0.0 && comp.gain <= 1.0)) {
+      throw ConfigError("walk_knee_sag_* parameters out of range");
+    }
+    if (comp.enabled) {
+      ROS_INFO("Walk knee sag compensation ON: ref=%.2f deg gain=%.2f max=%.3f rad "
+               "step=%.3f rad/frame",
+               comp.ref_deg, comp.gain, comp.max_rad, comp.max_step_rad);
+    }
+  }
+
+  // 步态时序（默认 0.40 s 摆动 + 1 帧交接，与 C++/Python 默认一致）；起步前设置。
+  {
+    const double phase_duration = pnh.param("walk_phase_duration", 0.40);
+    const double transfer_duration = pnh.param("walk_transfer_duration", controller_->dt);
+    if (!controller_->approach_mode.setGaitTiming(phase_duration, transfer_duration)) {
+      throw ConfigError("walk_phase_duration must be in [0.30, 0.60] and "
+                        "walk_transfer_duration in [controller dt, 0.10]");
+    }
+    ROS_INFO("Walk gait timing: swing=%.3f s transfer=%.4f s", phase_duration,
+             transfer_duration);
+  }
 
   // 话题名统一从 mode_topics.yaml 加载（~topics_config 可指定其他文件）。
   topics_config_ = ModeTopicConfig::load(
@@ -469,6 +535,7 @@ bool BtControlNode::switchModeService(
   ModeBase* mode_ptr = getOrCreateMode(mode);
 
   std::shared_ptr<ActiveCall> call;
+  bool created = false;
   {
     std::lock_guard<std::mutex> guard(bt_mutex_);
     const bool active_in_flight =
@@ -493,7 +560,12 @@ bool BtControlNode::switchModeService(
       active_call_ = call;
       bt_hold_deadline_ = 0.0;
       bt_hold_active_ = false;
+      created = true;
     }
+  }
+  if (created) {
+    // 锁外调用：模式在此建立只在本次 run 需要的资源（订阅等）。
+    call->mode->onRunAllocated(call->run);
   }
 
   // 0.1s 分片等待终态（与原实现一致，期间持续检查 ros::ok）。
@@ -505,6 +577,8 @@ bool BtControlNode::switchModeService(
     call->mode->finish(ModeResult::Failure, "ROS shutdown");
     outcome = call->mode->status();
   }
+  // 合并等待者也会调用；实现必须按 run 幂等（见 mode_base.h）。
+  call->mode->onRunFinished(call->run);
 
   {
     std::lock_guard<std::mutex> guard(bt_mutex_);
@@ -540,6 +614,11 @@ void BtControlNode::tryStartCall(ActiveCall& call, const JointAngles& q_cur) {
   if (state_ == MachineState::WaitB) {
     // 安全门：首次上电（舵机未上力）只允许 home。
     mode->finish(ModeResult::Failure, "call home first");
+    return;
+  }
+  if (controller_->walk_guard_fault) {
+    // 行走失步后步态停在半途（腿可能悬空）：必须先 home 平滑回正，再允许其它运动。
+    mode->finish(ModeResult::Failure, "walk tracking fault latched: call home first");
     return;
   }
   if (state_ == MachineState::Running) {
@@ -578,6 +657,8 @@ bool BtControlNode::btHoldBridge(double now, const ActiveCall& call) {
   if (pause_mode) {
     call.mode->pause("bt hold lease");
   } else if (resume_mode) {
+    // 暂停期间 update 未被调用，舵机已追上冻结目标：清掉行走守卫的历史，避免恢复首帧误判失步。
+    controller_->clearWalkGuardHistory();
     call.mode->resume();
   }
   return active;
@@ -707,6 +788,19 @@ std::optional<JointAngles> BtControlNode::updateControl(
   } else if (state_ == MachineState::Running) {
     if (call != nullptr) {
       q_des = call->mode->step(ModeStepInput{q_cur, now, feedback_stamp});
+      if (controller_->walk_guard_fault) {
+        // 行走失步（卡腿/舵机掉线/严重滞后）：目标已冻结在反馈附近，停步并让本次调用失败。
+        ROS_ERROR("Walk tracking fault (lagged error > %.3f rad for %d frames, or a joint "
+                  "stalled); last lagged error %.3f rad; holding",
+                  controller_->walk_guard.fault_error, controller_->walk_guard.fault_frames,
+                  controller_->last_walk_tracking_error);
+        holdMotion("joint tracking error");
+        // 部分模式（视觉 approach、spin_search）的 onNodeHold 已自行 finish。
+        if (call->mode->status().result == ModeResult::Running) {
+          call->mode->finish(ModeResult::Failure,
+                             "joint tracking error (leg blocked or servo not following)");
+        }
+      }
     } else {
       // RUNNING 且无活动模式（理论上不可达）：安全停步。
       holdMotion("no active mode");
@@ -813,6 +907,7 @@ void BtControlNode::step() {
   reportVisualLoop(ros::WallTime::now().toSec(), feedback_stamp_snapshot);
   phase1_feedback_ready_ = feedback_ready;
   if (!feedback_ready) {
+    controller_->clearWalkGuardHistory();
     holdMotion("joint feedback lost");
     if (visual_guidance_enabled_) {
       {

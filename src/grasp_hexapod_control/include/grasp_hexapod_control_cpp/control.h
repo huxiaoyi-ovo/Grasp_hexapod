@@ -14,6 +14,7 @@
 #include "grasp_hexapod_control_cpp/math_utils.h"
 #include "grasp_hexapod_control_cpp/types.h"
 
+#include <deque>
 #include <optional>
 #include <string>
 #include <vector>
@@ -160,6 +161,43 @@ class GraspController {
   int last_update_velocity_limit_clip_count = 0;
   int last_update_collision_guard_hold_count = 0;
 
+  // 行走跟踪守卫（只作用于 approach 步态：walk / 视觉接近 / 原地搜索；攀爬、对接、
+  // 回正与攀爬准备不受影响）。实测舵机链路"目标→反馈"约 100 ms，旧限幅以滞后的
+  // q_cur 为基准，使关节最高只能 ~1.1–1.3 rad/s（规划 3 rad/s），摆动腿被截短、落地晚。
+  // 启用后：
+  //  1) 单帧速度限幅改以上一帧目标 q_des 为基准（指令本身平滑，不再受反馈滞后影响）；
+  //  2) 相对 q_cur 的硬包络 envelope 兜底（异常跳变/卡腿时目标不会无限领先）；
+  //  3) 延迟对齐的跟踪误差：q_cur 与 lag_frames 帧前的目标比较，连续 fault_frames 帧
+  //     超过 fault_error 判定卡腿/失步 → walk_guard_fault=true，目标冻结在上一帧，
+  //     由壳层停步；setMode/resetToStand 清除。
+  // 默认关闭：金标回放、仿真与 Python 对齐行为不变；实机由 bt 参数开启。
+  struct WalkTrackingGuard {
+    bool enabled = false;
+    double rate_limit = 4.0;    // rad/s，相对上一帧目标
+    double envelope = 0.40;     // rad，|q_des - q_cur| 上限（卡腿时的最大顶力误差）
+    int lag_frames = 4;         // 延迟对齐帧数（实测闭环滞后 112–124 ms ≈ 3.5 帧）
+    // rad；必须 < envelope：lag_error = |q_cur - q_des[k-lag]|，而 q_des 被包络钳在
+    // |q_des - q_cur| <= envelope，二者相等时严格 ">" 判据对静止卡死永假。
+    // 仿真正常行走 ≤ 0.22（舵机 1.5 rad/s 时），负载下垂再加 ~0.13。
+    double fault_error = 0.35;
+    int fault_frames = 6;       // 连续 0.2 s
+    // 卡死：最近 stall_window_frames 帧的反馈摆幅 < stall_ratio × 同窗口内
+    // "至少 stall_max_lag_frames 帧前"那段目标的摆幅（且后者 > stall_min_motion）。
+    // 反馈延迟只要在 0..stall_max_lag_frames 内，纯延迟舵机就不可能误报。
+    int stall_window_frames = 30;    // 1.0 s
+    int stall_max_lag_frames = 10;   // 333 ms
+    double stall_min_motion = 0.20;  // rad
+    double stall_ratio = 0.25;
+  };
+  WalkTrackingGuard walk_guard;
+  bool walk_guard_fault = false;
+  // Observation-only telemetry.
+  double last_walk_tracking_error = 0.0;
+  int last_update_envelope_clip_count = 0;
+  void resetWalkGuard();
+  // 只清历史（不清失步锁存）：壳层 HOLD 暂停期间 update 不被调用，恢复时调用。
+  void clearWalkGuardHistory();
+
   ApproachMode approach_mode;
   ClimbMode climb_mode;
   // Dock 入口的默认姿态来自 compact 配置的明确末帧快照。
@@ -245,6 +283,13 @@ class GraspController {
   JointAngles calJointPoses(const JointAngles& q_cur);
 
  private:
+  JointAngles applyWalkGuardFault(const JointAngles& q_cur, const JointAngles& q_result);
+  std::deque<JointAngles> walk_guard_history_;      // 守卫帧输出的目标
+  std::deque<JointAngles> walk_guard_cur_history_;  // 同帧的反馈
+  int walk_guard_over_count_ = 0;
+  bool walk_guard_frame_ = false;
+  bool walk_guard_prev_frame_ = false;
+
   std::array<bool, 6> sameLegCollisionFree(
       const std::array<std::array<Vector3d, 5>, 6>& collision_points) const;
   // 规划并校验整段过渡调度（含 q_s 起点帧）；失败返回 false 并写 reason。

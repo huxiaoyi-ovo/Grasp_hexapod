@@ -549,6 +549,75 @@ void RealControlNode::createInterfaces(ros::NodeHandle& nh, ros::NodeHandle& pnh
       control_source_.c_str(), climb_foot_gate_m_);
 }
 
+void RealControlNode::configureWalkTuning(ros::NodeHandle& pnh) {
+  // 行走跟踪守卫（见 control.h WalkTrackingGuard）：实测反馈滞后 ~100 ms 时，
+  // 旧"相对反馈"限幅把关节压到 ~1.2 rad/s；守卫改以上一帧目标限速 + 相对反馈硬包络
+  // + 延迟对齐的失步检测。~walk_tracking_guard:=false 恢复旧行为。
+  {
+    auto& guard = controller_->walk_guard;
+    guard.enabled = pnh.param("walk_tracking_guard", true);
+    guard.rate_limit = pnh.param("walk_guard_rate_limit", guard.rate_limit);
+    guard.envelope = pnh.param("walk_guard_envelope", guard.envelope);
+    guard.lag_frames = pnh.param("walk_guard_lag_frames", guard.lag_frames);
+    guard.fault_error = pnh.param("walk_guard_fault_error", guard.fault_error);
+    guard.fault_frames = pnh.param("walk_guard_fault_frames", guard.fault_frames);
+    guard.stall_window_frames =
+        pnh.param("walk_guard_stall_window_frames", guard.stall_window_frames);
+    guard.stall_max_lag_frames =
+        pnh.param("walk_guard_stall_max_lag_frames", guard.stall_max_lag_frames);
+    guard.stall_min_motion = pnh.param("walk_guard_stall_min_motion", guard.stall_min_motion);
+    guard.stall_ratio = pnh.param("walk_guard_stall_ratio", guard.stall_ratio);
+    if (!(guard.rate_limit > 0.0 && guard.rate_limit <= 8.0) ||
+        !(guard.envelope >= 4.0 / rate_hz_ && guard.envelope <= 1.0) ||
+        guard.lag_frames < 1 || guard.lag_frames > 10 ||
+        !(guard.fault_error > 0.0 && guard.fault_error <= 1.0) ||
+        !(guard.fault_error < guard.envelope) ||
+        guard.fault_frames < 1 || guard.fault_frames > 30 ||
+        guard.stall_window_frames < 5 || guard.stall_window_frames > 90 ||
+        guard.stall_max_lag_frames < 0 ||
+        guard.stall_max_lag_frames > guard.stall_window_frames - 5 ||
+        !(guard.stall_min_motion > 0.05 && guard.stall_min_motion <= 1.0) ||
+        !(guard.stall_ratio > 0.0 && guard.stall_ratio < 1.0)) {
+      throw ConfigError("walk_guard_* parameters out of range");
+    }
+    ROS_INFO("Walk tracking guard %s: rate_limit=%.2f rad/s envelope=%.3f rad "
+             "lag_frames=%d fault=%.3f rad x %d frames stall=%d frames(lag<=%d)/%.2f rad/%.2f",
+             guard.enabled ? "ON" : "OFF", guard.rate_limit, guard.envelope,
+             guard.lag_frames, guard.fault_error, guard.fault_frames,
+             guard.stall_window_frames, guard.stall_max_lag_frames, guard.stall_min_motion,
+             guard.stall_ratio);
+  }
+
+  // 支撑腿膝关节负载下垂前馈（默认关闭，见 ApproachMode::KneeSagComp）。
+  {
+    auto& comp = controller_->approach_mode.knee_sag_comp;
+    comp.enabled = pnh.param("walk_knee_sag_comp", false);
+    comp.ref_deg = pnh.param("walk_knee_sag_ref_deg", comp.ref_deg);
+    comp.gain = pnh.param("walk_knee_sag_gain", comp.gain);
+    if (!(comp.ref_deg >= 0.0 && comp.ref_deg <= 6.0) ||
+        !(comp.gain >= 0.0 && comp.gain <= 1.0)) {
+      throw ConfigError("walk_knee_sag_* parameters out of range");
+    }
+    if (comp.enabled) {
+      ROS_INFO("Walk knee sag compensation ON: ref=%.2f deg gain=%.2f max=%.3f rad "
+               "step=%.3f rad/frame",
+               comp.ref_deg, comp.gain, comp.max_rad, comp.max_step_rad);
+    }
+  }
+
+  // 步态时序（默认 0.40 s 摆动 + 1 帧交接，与 C++/Python 默认一致）；起步前设置。
+  {
+    const double phase_duration = pnh.param("walk_phase_duration", 0.40);
+    const double transfer_duration = pnh.param("walk_transfer_duration", controller_->dt);
+    if (!controller_->approach_mode.setGaitTiming(phase_duration, transfer_duration)) {
+      throw ConfigError("walk_phase_duration must be in [0.30, 0.60] and "
+                        "walk_transfer_duration in [controller dt, 0.10]");
+    }
+    ROS_INFO("Walk gait timing: swing=%.3f s transfer=%.4f s", phase_duration,
+             transfer_duration);
+  }
+}
+
 RealControlNode::RealControlNode(ros::NodeHandle& nh, ros::NodeHandle& pnh) {
   // 共享 Python 控制包的 config/（climb_compact.json 等），与
   // utils.package_config_path 的 rospkg 回退一致。
@@ -565,6 +634,7 @@ RealControlNode::RealControlNode(ros::NodeHandle& nh, ros::NodeHandle& pnh) {
   loadParameters(pnh);
   // rate 参数在 loadParameters 后才确定；控制器 dt 与之一致。
   controller_->dt = 1.0 / rate_hz_;
+  configureWalkTuning(pnh);
   configureNavigationApproach(pnh);
   createInterfaces(nh, pnh);
   tick_stats_window_start_ = ros::Time::now();
@@ -1003,6 +1073,34 @@ std::optional<bool> RealControlNode::dockLockConfirmed() {
   return lock_confirmed;
 }
 
+bool RealControlNode::rejectIfWalkFaultLatched() {
+  if (!controller_->walk_guard_fault) {
+    return false;
+  }
+  ROS_WARN_THROTTLE(2.0, "walk tracking fault latched; press B to reset to stand");
+  return true;
+}
+
+void RealControlNode::handleWalkTrackingFault(
+    const std::shared_ptr<BtRequest>& bt_request) {
+  // 失步（卡腿/舵机掉线/严重滞后）：控制器已把目标冻结在上一帧，停步并让 BT 调用失败。
+  // 两种判据：延迟对齐误差连续超限，或某关节目标在动而反馈几乎不动（卡死）。
+  ROS_ERROR("Walk tracking fault (lagged error > %.3f rad for %d frames, or a joint stalled); "
+            "last lagged error %.3f rad; holding",
+            controller_->walk_guard.fault_error, controller_->walk_guard.fault_frames,
+            controller_->last_walk_tracking_error);
+  controller_->approach_mode.cancelAutonomousApproach("walk tracking fault");
+  if (state_ == MachineState::Running) {
+    state_ = MachineState::Hold;
+    command_.setZero();
+  }
+  const std::shared_ptr<BtRequest> request =
+      bt_request != nullptr ? bt_request : btRequestSnapshot();
+  if (request != nullptr && (request->mode == "walk" || request->mode == "approach")) {
+    finishBtRequest(request, false, "walk tracking fault");
+  }
+}
+
 void RealControlNode::holdMotion(const std::string& reason, bool log) {
   // 停止推进步态并保持上力；再次按 A 才能恢复。
   if (state_ != MachineState::Running) {
@@ -1069,10 +1167,15 @@ void RealControlNode::processButtons(const Eigen::VectorXi& button_presses,
     }
     manual_override_ = false;
     command_.setZero();
+    walk_fault_handled_ = false;
     ROS_INFO("B pressed: returning to stand");
     return;
   }
 
+  // 失步锁存期间只允许 B 回站（与 bt 节点一致）：不从半途步态姿态直接进攀爬/对接。
+  if ((x_pressed || y_pressed) && rejectIfWalkFaultLatched()) {
+    return;
+  }
   if (x_pressed && y_pressed) {
     ROS_WARN_THROTTLE(2.0, "X/Y ignored: climb and dock requests conflict");
     return;
@@ -1127,6 +1230,9 @@ void RealControlNode::processButtons(const Eigen::VectorXi& button_presses,
   if (!controls_ready) {
     ROS_WARN("A ignored: waiting for valid control inputs");
   } else if (state_ == MachineState::Hold) {
+    if (rejectIfWalkFaultLatched()) {
+      return;
+    }
     state_ = MachineState::Running;
     if (control_source_ == "navigation" && !manual_override_) {
       const ApproachPlan result =
@@ -1398,6 +1504,12 @@ void RealControlNode::startBtRequest(BtRequest& request, const JointAngles& q_cu
     return;
   }
   const std::string mode = request.mode;
+  if (mode != "home" && (state_ == MachineState::Resetting || controller_->reset_active)) {
+    // 回正（B 或 BT home）进行中：回正第 1 帧已清掉 walk_guard_fault，若此时放行
+    // 其它模式会中断回正（与 bt_control_node tryStartCall 对 Resetting 的处理一致）。
+    // started 保持 false；回正完成后 startBtRequest 每帧被再次调用，自然进入。
+    return;
+  }
   request.started = true;
   command_.setZero();
   manual_override_ = false;
@@ -1412,6 +1524,13 @@ void RealControlNode::startBtRequest(BtRequest& request, const JointAngles& q_cu
     }
     controller_->reset_active = false;
     state_ = MachineState::Resetting;
+    walk_fault_handled_ = false;
+    return;
+  }
+  // home 已在上面处理；失步锁存期间其余模式一律拒绝（与 bt 节点一致）。
+  if (rejectIfWalkFaultLatched()) {
+    finishBtRequest(btRequestSnapshot(), false,
+                    "walk tracking fault latched: call home first");
     return;
   }
   if (mode == "walk") {
@@ -1470,7 +1589,8 @@ void RealControlNode::startBtRequest(BtRequest& request, const JointAngles& q_cu
 
 void RealControlNode::finishBtModeIfTerminal(
     const std::shared_ptr<BtRequest>& request) {
-  if (request == nullptr || request->final_result.has_value()) {
+  // 未启动的请求（例如回正期间被延迟）不参与终态判断，与 bt_control_node 的 call->started 守卫一致。
+  if (request == nullptr || !request->started || request->final_result.has_value()) {
     return;
   }
   const std::string mode = request->mode;
@@ -1626,7 +1746,13 @@ std::optional<JointAngles> RealControlNode::updateControl(
     // HOLD 只冻结现有模式的推进：Approach/Dock 不走旧的取消/失败路径；
     // Climb 由 hold/resume 保留其内部阶段状态。home 同样暂停其平滑插值。
     command_.setZero();
+    bt_hold_prev_frame_ = true;
     return controller_->q_des;
+  }
+  if (bt_hold_prev_frame_) {
+    // 暂停期间 update 未被调用，舵机已追上冻结目标：清掉行走守卫历史，避免恢复首帧误判失步。
+    bt_hold_prev_frame_ = false;
+    controller_->clearWalkGuardHistory();
   }
 
   if (local_climb_armed_ && state_ == MachineState::Hold) {
@@ -1711,6 +1837,14 @@ std::optional<JointAngles> RealControlNode::updateControl(
       q_cur, command_,
       navigation_state.has_value() ? &navigation_state.value() : nullptr,
       dock_robot_state.has_value() ? &dock_robot_state.value() : nullptr);
+  if (controller_->walk_guard_fault) {
+    if (!walk_fault_handled_) {
+      walk_fault_handled_ = true;
+      handleWalkTrackingFault(bt_request);
+    }
+  } else {
+    walk_fault_handled_ = false;
+  }
   warnHardwareClimbPhaseHold();
   infoHardwareClimbActiveTrace();
   if (climb_stage.has_value() && feedback_stamp != nullptr) {
@@ -1802,6 +1936,7 @@ void RealControlNode::step() {
   if (!feedback_ready) {
     // B 已经被转换为 RESETTING 状态，即使反馈暂时不可用也不会丢失。
     processButtons(button_presses, false, q_cur_snapshot);
+    controller_->clearWalkGuardHistory();
     holdMotion("joint feedback lost");
     ROS_WARN_THROTTLE(
         1.0, "Waiting for valid 18-DOF feedback: %s",

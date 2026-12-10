@@ -165,6 +165,8 @@ class RealControlNode {
   void loadParameters(ros::NodeHandle& pnh);
   void createInterfaces(ros::NodeHandle& nh, ros::NodeHandle& pnh);
   void configureNavigationApproach(ros::NodeHandle& pnh);
+  // 行走跟踪守卫 / 膝下垂前馈 / 步态时序参数（需 controller_ 与 rate_hz_ 已就绪）。
+  void configureWalkTuning(ros::NodeHandle& pnh);
   void ensureDockMode();
 
   // ---------------------------------------------------------------------
@@ -211,6 +213,9 @@ class RealControlNode {
   void startRealDock(const JointAngles& q_cur, bool controls_ready);
   std::optional<bool> dockLockConfirmed();
   void holdMotion(const std::string& reason, bool log = true);
+  // 行走失步锁存期间拒绝再次进入 Running（A 键 / BT walk、approach）。
+  bool rejectIfWalkFaultLatched();
+  void handleWalkTrackingFault(const std::shared_ptr<BtRequest>& bt_request);
 
   // 攀爬监控与诊断。
   std::pair<bool, std::string> realClimbObservation();
@@ -313,6 +318,11 @@ class RealControlNode {
   bool bt_hold_active_ = false;
   grasp_hexapod_msgs::RemoteCmd bt_remote_;
   bool bt_remote_valid_ = false;
+  // 上一帧是否处于 BT HOLD 租约暂停（恢复首帧需清行走守卫历史）。
+  bool bt_hold_prev_frame_ = false;
+
+  // 行走失步已处理标志：fault 上升沿只处理一次，fault 清除后复位。
+  bool walk_fault_handled_ = false;
 
   // 附加状态。
   bool manual_override_ = false;

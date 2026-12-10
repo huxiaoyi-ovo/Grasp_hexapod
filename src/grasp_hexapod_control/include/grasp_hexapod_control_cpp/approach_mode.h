@@ -77,7 +77,29 @@ class ApproachMode {
   // Read-only: true = stance; stale during transfer/stopped, callers treat those as all-stance.
   const std::array<bool, 6>& stanceMask() const { return gaits_; }
 
+  // 支撑腿膝关节负载下垂前馈（默认关闭）：按三足/六足静力学分配机身重量，
+  // 膝关节力矩按“三足支撑中腿 = ref_deg”标定成角度，欠补偿 gain 倍，反向叠加到发出的关节目标上。
+  struct KneeSagComp {
+    bool enabled = false;
+    double ref_deg = 3.0;        // 实测：A 组三足支撑、Q_STAND 下 rm 膝下垂
+    double gain = 0.5;           // 欠补偿比例
+    double max_rad = 0.06;       // 单腿补偿幅值上限
+    double max_step_rad = 0.03;  // 每帧变化上限
+  };
+  KneeSagComp knee_sag_comp;
+  const std::array<double, 6>& kneeSagOffset() const { return knee_sag_offset_; }
+  // 清空关节覆盖状态（上一帧覆盖、摆动覆盖标记、下垂补偿量），并撤销本模式发出的
+  // 关节覆盖；回正前后与 setMode 切换模式时调用，避免旧行走姿态在切回后被复用。
+  void clearOverrideState();
+  // 步态时序：摆动相 [0.30, 0.60] s，共同支撑 [dt-0.1ms, 0.10] s（量化为整数控制帧）。
+  // 已起步或参数非法返回 false 且不改动；须在 initFromController 之后、起步之前调用。
+  bool setGaitTiming(double phase_duration, double transfer_duration);
+
  private:
+  // 支撑腿集合内按静力学（最小范数载荷分配）求每条腿的膝关节力矩；非支撑腿为 0。
+  std::array<double, 6> kneeLoadTorque(const std::array<bool, 6>& support,
+                                       const FootPositions& feet_base,
+                                       const JointAngles& q) const;
   ApproachPlan failApproach(const std::string& reason);
   bool xiaolanDirectPathFeasible(const Vector2d& start_xy, const Vector2d& target_xy,
                                  const std::vector<Vector2d>& obstacle) const;
@@ -112,8 +134,6 @@ class ApproachMode {
   // 第 leg 腿相位 u 的关节角与关节速度（膝关节叠加抬腿鼓包）。
   void swingJointState(int leg, double u, Vector3d* q, Vector3d* dq) const;
   bool planSwing(const std::vector<int>& swing_indices);
-  // 清空关节覆盖状态，并撤销本模式发出的关节覆盖（回正前后调用）。
-  void clearOverrideState();
   // 写本帧六条腿的关节覆盖：committed 为真时摆动腿取调度、其余腿对已提交
   // 足端做 IK（以上一帧覆盖为初值）；任一腿 IK 失败或 committed 为假，
   // 重复发出上一帧覆盖（没有上一帧时保持 q_des）。
@@ -155,8 +175,10 @@ class ApproachMode {
   int stance_group_index_ = 0;
 
   // 摆动腿走关节空间轨迹，步态周期放慢以保证关节速度不超过 3 rad/s。
-  // 步距 = v*(T+2τ)：0.14 m/s 约 8.4 cm，落点由工作空间投影兜底。
-  double phase_duration_ = 0.50;
+  // 支撑时长 = T+2τ = 0.40+2/30 ≈ 0.4667 s（0.40 s 摆动 + 1 帧交接）；
+  // 0.20 m/s 下支撑行程约 9.3 cm，落点由工作空间投影兜底。
+  // setGaitTiming 可在起步前改写 phase_duration_ 与交接帧数。
+  double phase_duration_ = 0.40;
   double phase_time_ = 0.0;
 
   // 共同支撑目标为 50 ms，并量化到最接近的整数控制帧。
@@ -172,9 +194,8 @@ class ApproachMode {
   // 约为半个步距，留在工作空间内。
   double max_linear_acceleration_ = 0.25;
   double max_yaw_acceleration_ = 1.2;
-  // 合并平移和偏航后，限制标准足端的平面速度预算。
-  // 这是实际限速瓶颈：navigation_linear_speed 配 0.20 也被这里砍回限幅值。
-  double max_foot_planar_speed_ = 0.14;
+  // 合并平移和偏航后，限制标准足端的平面速度预算（与 max_linear_speed=0.20 一致）。
+  double max_foot_planar_speed_ = 0.20;
   double nominal_foot_radius_ = 0.0;
   Eigen::Vector4d requested_command_ = Eigen::Vector4d::Zero();
   // 最近一帧经足端速度预算缩放后的原始指令；落点前瞻按它保持不变外推。
@@ -208,6 +229,9 @@ class ApproachMode {
   bool last_override_valid_ = false;
   // 本帧由本模式写入 joint_override 的腿。
   std::array<bool, 6> swing_override_emitted_{};
+  // 膝关节下垂前馈：当前每腿补偿量（rad）与标定用参考力矩（0 = 补偿永久关闭）。
+  std::array<double, 6> knee_sag_offset_{};
+  double knee_sag_ref_torque_ = 0.0;
 };
 
 }  // namespace grasp_hexapod_control_cpp

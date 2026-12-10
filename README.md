@@ -56,6 +56,56 @@ roslaunch grasp_hexapod_control run_sim_ros.launch
 
 ## 实机部署
 
+### 日常实机启动（C++ 链路，唯一实机入口）
+
+实机统一用 `./launch_real_cpp.sh`：它锁频、把 BLAS 设为单线程，然后启动
+`run_real_cpp.launch`（C++ 控制节点 `RealControlNode` + C++ 舵机后端）。
+`run_real.launch`（Python 控制链）和 `control_only.launch`（BT 节点，`./motion_diag.sh` 使用）
+不是日常实机入口。新功能和参数必须先接到 `run_real_cpp.launch` / `RealControlNode`。
+
+```bash
+./build_release.sh --pkg grasp_hexapod_control      # 本机缺 Orbbec SDK 时不要无参数全量构建
+./launch_real_cpp.sh                                # 默认参数即首测配置
+./launch_real_cpp.sh start_dock_perception:=false   # 纯遥控测试，不起相机识别栈
+```
+
+手柄操作：
+
+| 按键 | 作用 |
+|---|---|
+| B | 回站（约 2.5 s）；首次上电只接受 B；失步后也只能用 B 解除 |
+| A | 回站完成后开始行走；行走中再按暂停（当前摆动腿先落地） |
+| 摇杆 | `axis_forward`(1)/`axis_right`(0) 平移，`axis_yaw`(3) 偏航，`axis_body_down`(4)/`axis_body_up`(5) 升降 |
+| X / Y | 攀爬 / 对接（见下文） |
+| 方向键轴 `axis_gripper`(6) | +1 夹爪张开，−1 闭合 |
+
+行走相关参数（都在 `run_real_cpp.launch`，可在命令行覆盖，不用重新编译）：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `walk_tracking_guard` | `true` | 行走跟踪守卫。关闭后单帧限幅以“当前反馈”为基准，舵机一滞后摆动就被截短（仿真推进比约 50–68%，开启后 84–92%），**实机不要关** |
+| `walk_guard_fault_error` / `walk_guard_envelope` | `0.35` / `0.40` rad | 失步阈值必须小于包络，否则启动报错 |
+| `walk_phase_duration` | `0.40` s | 摆动时长，可在 0.30–0.60 间 A/B（旧值 0.50） |
+| `walk_transfer_duration` | `0.0333` s | 三角步态交接（双支撑）时长，1 帧；横移/斜走落地有冲击时改 `0.0667`（2 帧） |
+| `walk_knee_sag_comp` | `false` | 支撑腿膝关节下垂前馈；走稳后再开启对比（`walk_knee_sag_ref_deg` 3.0、`walk_knee_sag_gain` 0.5） |
+| `command_duration_ms` | `33` | 舵机 MOVE_TIME 插补，全局影响行走/攀爬/对接；`20` 仅作行走 A/B，未在实机验证 |
+| `max_linear_speed` | `0.20` m/s | 偏航上限默认 = 平移上限 / 站立足端半径（约 0.955 rad/s） |
+
+失步（日志 `Walk tracking fault ...; holding`）：某关节反馈长时间跟不上或卡住时，控制器冻结目标、
+进入 HOLD，BT 的 walk/approach 判失败。锁存期间 A、X、Y 与 BT 其它模式都被拒绝
+（日志 `walk tracking fault latched; press B to reset to stand`）；先检查卡腿、线缆和舵机温度，
+再按 B 回站后才能继续。正常行走频繁误报时记录日志和包，不要直接关闭守卫。
+
+首次上机建议：机器人架空或有保护，先低速
+
+```bash
+./launch_real_cpp.sh max_linear_speed:=0.05
+```
+
+确认能走后恢复默认速度，再用 `./motion_diag.sh` 录空载/负载包，报告里的“推进 实测%”
+可与舵机在环仿真（`src/grasp_hexapod_control/bench/servo_loop/`）对照。
+伪硬件端到端检查（不需要舵机）：`/usr/bin/python3 src/grasp_hexapod_control/bench/e2e_walk_fault.py`。
+
 ### 阶段一视觉粗接近（诊断入口）
 
 `phase1_visual.launch`把顶部前向相机的`/xiaolan/target`接入独立的`spin_search`
@@ -77,7 +127,7 @@ roslaunch grasp_hexapod_bt_control phase1_visual.launch start_sequence:=true
 
 APPROACH、CLIMB与DOCK可分别调试：普通Isaac/ROS仿真使用`run_sim.py`或
 `run_sim_ros.launch`，联合底部相机对接仿真使用`run_sim_dock.py`，实机统一从
-`run_real.launch`进入。DOCK只使用底部USB相机；顶部Orbbec和小蓝标签链不参与
+`./launch_real_cpp.sh`（`run_real_cpp.launch`）进入。DOCK只使用底部USB相机；顶部Orbbec和小蓝标签链不参与
 该流程。
 
 底部相机链依赖安装包：
@@ -114,7 +164,7 @@ Tag size 是黑白边界有效边长。未标定的`real_calibrated: false`会�
 串口名称变化时可在启动时覆盖：
 
 ```bash
-roslaunch grasp_hexapod_control run_real.launch \
+./launch_real_cpp.sh \
   left_port:=/dev/ttyTHS0 \
   right_port:=/dev/ttyACM0
 ```
@@ -131,14 +181,13 @@ sudo bash 串口配置/serial_rename.sh /dev/video8 cam_dock   # 按当前实际
 更换相机后重跑一次即可；dock 相关 launch 的默认设备已是 `/dev/cam_dock`，
 无需再传 `dock_video_device`。
 
-使用 C++ 版舵机驱动（`grasp_hexapod_servo_cpp`，接口一致、资源占用更低）时，
-入口换成 `run_real_cpp.launch`，参数相同；也可给 `run_real.launch` 加
-`servo_backend:=cpp`。
+`launch_real_cpp.sh` 已使用 C++ 舵机驱动。旧的 Python 入口 `run_real.launch`
+（可加 `servo_backend:=cpp`）只作对照保留，行走守卫等参数以上面“日常实机启动”为准。
 
 首次架空测试可显式降低速度：
 
 ```bash
-roslaunch grasp_hexapod_control run_real.launch \
+./launch_real_cpp.sh \
   max_linear_speed:=0.01 \
   max_vertical_speed:=0.003
 ```
@@ -148,7 +197,7 @@ roslaunch grasp_hexapod_control run_real.launch \
 ```bash
 ls -l /dev/input/js*
 ls -l /dev/serial/by-id/
-roslaunch --nodes grasp_hexapod_control run_real.launch
+roslaunch --nodes grasp_hexapod_control run_real_cpp.launch
 ```
 
 启动后检查手柄和一条腿的反馈、目标：
@@ -350,7 +399,7 @@ B -> 等待回到标准站姿 -> A -> 接受运动指令
 
 ## 攀爬预览
 
-Isaac Gym 仍是攀爬动作和物理行为的预览权威。`run_real.launch`也提供默认启用的
+Isaac Gym 仍是攀爬动作和物理行为的预览权威。实机入口 `./launch_real_cpp.sh`（以及旧的 `run_real.launch`）也提供默认启用的
 C1--C27 实机诊断回放入口：完成 B 回站后按 X 启动，A 暂停或恢复，B 可随时中止。
 它只按 18 个关节位置反馈的实际关节跟踪与 FK 足端目标误差连续稳定门限推进；这些
 关节反馈门限不证明接触、承载或稳定性，也不构成实机攀爬安全授权。

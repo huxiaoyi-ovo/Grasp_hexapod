@@ -144,6 +144,18 @@ if(CATKIN_ENABLE_TESTING)
   target_compile_definitions(test_climb_joint_space PRIVATE
     GRASP_CONTROL_CONFIG_DIR="${GRASP_CONTROL_CONFIG_DIR}")
 
+  catkin_add_gtest(test_walk_guard test/test_walk_guard.cpp ${GTEST_MAIN_SRC})
+  target_link_libraries(test_walk_guard grasp_hexapod_control_core)
+  target_compile_definitions(test_walk_guard PRIVATE
+    GRASP_GOLDEN_JSON="${GRASP_GOLDEN_JSON}"
+    GRASP_CONTROL_CONFIG_DIR="${GRASP_CONTROL_CONFIG_DIR}")
+
+  catkin_add_gtest(test_knee_sag_comp test/test_knee_sag_comp.cpp ${GTEST_MAIN_SRC})
+  target_link_libraries(test_knee_sag_comp grasp_hexapod_control_core)
+  target_compile_definitions(test_knee_sag_comp PRIVATE
+    GRASP_GOLDEN_JSON="${GRASP_GOLDEN_JSON}"
+    GRASP_CONTROL_CONFIG_DIR="${GRASP_CONTROL_CONFIG_DIR}")
+
   catkin_add_gtest(test_golden_config test/test_golden_config.cpp ${GTEST_MAIN_SRC})
   target_link_libraries(test_golden_config grasp_hexapod_control_core)
   target_compile_definitions(test_golden_config PRIVATE

@@ -616,3 +616,258 @@
 - hw_calibrate prints the full guide; joystick LB = approach test, hold START 2 s = full mission, B cancels.
 - Load: AprilTag on raw image_raw (no image_proc chain); target_3d is event-driven; optional sparse_depth_align (default off, A/B on the robot with tests/resource_profile.py, which now covers all full_mission nodes).
 - The main checkout /home/artrc/Grasp_hexapod sits on a stale detached ca59b7f with duplicate uncommitted edits; point reviewers at grasp_wt_test (branch test).
+
+## 2026-12-01 Claude Code（Sol）：清理本地分支与签出（无代码改动）
+- 本机只保留一个签出：`/home/artrc/Grasp_hexapod`，在 `test` 分支（= origin/test `2b37616`）。`/home/artrc/grasp_wt_test` worktree 已删除（只剩编译产物，无未提交改动）；主目录需重新 catkin 编译。
+- 删除本地分支：main、codex/*（7 个）、preserve/front-climb-sync-20260925。唯一没有进入 test 的提交是 `6585c6b`（2026-09-23 C2 RM 提速证据，已被 v16 攀爬取代）；需要时在 gc 之前可用 `git branch <名> 6585c6b` 找回。
+- 删除远端已合并的分支：docs/use-grasp-release-build、fix/document-noetic-build-environment、fix/portable-golden-replay-benchmark、fix/validate-binary-stl-preview（提交与 test 中的 patch 等价）。远端 main（GitHub 默认分支）保留。
+- 主目录原 detached `ca59b7f` 上的未提交改动（YOLO depth_median、max_input_age、交接记录）都已在 test 中；备份：`/home/artrc/grasp_sync_backups/detached_ca59b7f_wip_20261201.patch`。
+- 未跟踪、未入库的文件原样保留：`.github/workflows/ci.yml`、`src/grasp_hexapod_control/test/test_gait_param_parity.py`。
+
+## 2026-12-01 Claude Code（Sol）：v16.7 攀爬全程 18 关节力矩测量（仿真诊断，无仓库代码改动）
+- 包装脚本与结果在 `/home/artrc/grasp_sync_backups/joint_torque_20261201/`（`torque_sim.py` 代理 gym 调用记录每个物理步；`analyze2.py` 出图）。用法：`TORQUE_OUT=x.npz [EFFORT_OVERRIDE=10] python3 torque_sim.py --headless --climb-start --climb-config <cfg> --climb-speed 1 --climb-joint-speed 1.2`。
+- 读数方法结论：Isaac `get_actor_dof_forces`（开了 DOF force sensor）与准静态 J^T F 不相关（r≈0、RMS 0.02 N·m），不能当关节力矩；`get_env_rigid_contact_forces` 在小蓝三角网格上失真（终态静止时竖直合力 ≈2mg，三只足为 0），J^T F 只在地面阶段可用。采用 PD 驱动律读数 clamp(Kp(target−q)−Kd·q̇, effort)，按 30 Hz 平均。
+- 仿真膝/踝在站立时有 240 Hz 级抖动（速度标准差 1.3–1.6 rad/s），单步峰值不代表持续负载。
+- 结果（URDF 原值与 effort 放到 10 N·m 两组都 DONE；后者终点机身误差 61 mm 超过 50 mm 门）：瓶颈是后腿踝关节。lb_ankle 需求 30 Hz 峰值 3.22 N·m（C12），p95 1.75 N·m；rb_ankle p95 1.55 N·m；两者超过 1.2 的时间占比约 15%，原值组饱和 12–15%。其余关节 30 Hz 峰值 0.9–1.6 N·m。LX-15D 标称堵转 17 kg·cm ≈ 1.67 N·m @7.4 V。
+- URDF 参数尚未和实机对齐（base 3.0 kg 为整数假定、总重 4.482 kg；effort 1.2、Kp 100/Kd 0.8 未标定）。用户要求先核对参数再测，本轮属于抢跑，对齐后需要重跑。
+- 追加（同日）：固定机身、腿悬空的重力对照实验（`gravity_check*.py`，同一套 PhysX 设置）。解析重力矩 lf_knee 0.131 N·m；`get_actor_dof_forces` 与 `acquire_dof_force_tensor` 在位置驱动下都读 0；PD 公式读数只有解析值的 0.50–0.73 倍（静止时速度读数有恒定偏置；Kd=0 时仍是 0.78–0.88 倍，Kp 换成 1000 也一样）。结论：上面的攀爬力矩数字偏小、不可靠，只能看相对大小（后腿踝最大）。可靠做法待定：改用 DOF_MODE_EFFORT，自己算 PD 并施加，先用悬空实验对上解析值；等用户对齐参数后再跑。
+
+## 2026-12-01 Antigravity 会话：放宽步行髋偏航安全扇区至分腿 40°/32° 并将步行最高速度提升至 0.20 m/s
+
+- 基线：`test` @ `08d9c49`（本地未提交，供用户与 Claude Code 审阅后统一提交）。
+- 动机与设计依据：
+  - 原在线工作空间在 `control.py` / `control.cpp` 将 6 条腿统一压在对称的 `±30°`，而 `Q_STAND` 使 4 条前后腿预先向外偏置了 `±10°`（实际朝靠近中腿的外侧只剩 `20°` 余量），导致 `0.14 m/s` 满速斜走/原地转向即触发硬投影；中腿在满速步行下最多仅到 `~21°`（URDF 限位 `±40°`）。
+  - 胶囊自碰撞离线扫描确认：在 `Q_STAND` 半径（`125 mm`）下相邻两腿同时对向摆动的碰撞临界为每腿 `41.5°`（合计 `83.0°`）。
+  - 按用户确认（1. 放宽工作空间投影边界；2. 最高速度改到 `0.20 m/s`；3. 写入交接），保持 `workspace_bounds.csv` 的 `z`/`ρ` 边界与投影兜底机制不变，也不动 `Q_STAND`、`Q_CLIMB_PREP`、攀爬（`CLIMB`）和对接（`DOCK`）。
+- 修改文件（Python 与 C++ 严格同步，`grasp_hexapod_servo` 只读未动）：
+  - `src/grasp_hexapod_control/scripts/control.py` & `src/grasp_hexapod_control/src/control.cpp`：移除 `WORKSPACE_BETA_LIMIT` / `kWorkspaceBetaLimit`（`±30°`），改为按 `LEG_NAMES`（`lb, lf, lm, rb, rf, rm`）的分腿上下限：`LOWER = [-40°, -32°, -32°, -32°, -40°, -32°]`、`UPPER = [32°, 40°, 32°, 40°, 32°, 32°]`。最坏相邻对向和 `40°+32°=72°`（前后与中腿）和 `32°+32°=64°`（左右前后腿），均小于 `83.0°` 碰撞阈值，中腿距 URDF `±40°` 留 `8°` 余量。
+  - `src/grasp_hexapod_control/scripts/approach_mode.py` & `src/grasp_hexapod_control/include/grasp_hexapod_control_cpp/approach_mode.h`：`max_foot_planar_speed` / `max_foot_planar_speed_` 从 `0.14` 改为 `0.20`（`phase_duration=0.50 s`、`step_height=0.040 m`、`swing_joint_speed_limit=3.0 rad/s` 不变），并更新相关注释。
+  - `src/grasp_hexapod_control/test/test_real_mode_routing.py`：同步更新 3 个步行回归测试门槛（`max_foot_planar_speed == 0.20`、`maximum_joint_speed <= 3.85`、切换步长 `<= 0.0165`、84 帧见证 `<= 0.027` / 关节余量 `>= 0.18`），在参数化用例中追加 `(0.0, 0.20, 0, 0)` 与 `(0.20, 0, 0, 0)`，并新增 `test_asymmetric_workspace_beta_limits_and_projection`（验证分腿边界、投影以及 `0.14 m/s` 斜走/原地转向 0 投影）。
+  - `src/grasp_hexapod_control/test/golden_control_trajectories.json`：运行 `export_golden_control.py` 重导；`reset_then_walk` 因测试输入预算 `0.1433 m/s` 不再被 `0.14` 截断而改变（`max|dq|=1.446e-02`）；`climb_left` / `climb_front_direct` 仅本机浮点末位差（`max|dq| ≤ 6.735e-15 rad`、`max|df| ≤ 2.220e-16 m`）。
+  - `HANDOFF.md` & `CLAUDE_HANDOFF.md`：同步记录本批改动与交接说明。
+- 实际运行的验证：
+  - `python3 -m py_compile src/grasp_hexapod_control/scripts/control.py src/grasp_hexapod_control/scripts/approach_mode.py`：PASS。
+  - `python3 -m pytest -q src/grasp_hexapod_control/test/test_gait_param_parity.py src/grasp_hexapod_control/test/test_climb_prep.py src/grasp_hexapod_control/test/test_approach_navigation.py`：21 passed。
+  - `python3 -m pytest -v src/grasp_hexapod_control/test/test_real_mode_routing.py -k "walk or workspace or stand or joint_space or approach"`：22 passed；`test_real_mode_routing.py -k "84_frame"`：1 passed。（注：全量跑 `test_real_mode_routing.py` 为 125 passed / 9 failed，9 项失败均为与本批无关的既有历史问题：`run_real.launch` 的 `enable_link_collision_check`、旧 `climb_compact.json` 阶段名/镜像/persistence 断言、`run_sim.py` 缺 `isaacgym`）。
+  - `bash src/grasp_hexapod_control/test/build_golden_tests.sh /tmp/golden_build` + 三个金标二进制：`test_kinematics_golden` 1/1 PASS、`test_golden_trajectory` 9/9 PASS（`ResetAndWalkMatchPython`、`ClimbLeftMatchesPython`、`ClimbFrontDirectMatchesPython` 等 `< 1e-6`）、`test_golden_config` 7/7 PASS。
+  - 未运行：全量 `catkin_make`、ROS 闭环 E2E、Isaac Gym 仿真、实机运行。
+- 证据层级：CPU 单元与 C++/Python 金标等价。
+- 给 Claude Code 的未决与风险交接：
+  1. **`0.20 m/s` 满速实机风险**：在 `T=0.50 s`、`h=40 mm` 下推满 `0.20 m/s` 时，摆动腿在前向/斜走/原地转向仍会偶发撞上控制器 `4.0 rad/s` 单帧步长上限（横移/斜走时中腿也会偶发触及 `workspace_bounds.csv` 的 `rho_min ≈ 65.4 mm` 兜底投影；胶囊碰撞全帧仍为 0）。实机 LX-15D（7.4 V 标称）带载实际速度低于 `4.8 rad/s`，调试时请从低速逐步推满，重点观察 `/<leg>_pos` 相对 `/<leg>_des` 的跟踪滞后和着地拖脚；若满速抖动或拖脚明显，建议优先把 `max_foot_planar_speed` 回收到 `0.16~0.18 m/s`，或把 `approach_mode` 落点做指令等比降速避免触发 `rho_min` 硬投影。
+  2. **需要重新编译 C++ ROS 节点**：上一条交接记录本目录清理了 worktree、尚未重编 catkin；由于本批修改了 `control.cpp` 与 `approach_mode.h`，上实机或跑 C++ ROS 节点（`grasp_hexapod_control` / `grasp_hexapod_bt_control`）前请先执行 catkin 编译并同步运行 `grasp_hexapod_bt_control` 的相关测试。
+  3. **工作区未跟踪文件**：`.github/` 与 `src/grasp_hexapod_control/test/test_gait_param_parity.py` 保持原样未动。
+- 下一步：用户/Claude 审阅 diff，执行 catkin 编译与实机低速→满速逐步验证，决定是否提交。
+- 追加（同日，最终方法）：力矩控制模式（DOF_MODE_EFFORT），每个物理步施加 τ=clip(100(q*−q)−0.8q̇, 上限)，7680 Hz（低于约 7.7 kHz 时显式 Kd0.8 会抖振），**CPU PhysX**（单机器人每步 0.06 ms，GPU PhysX 3–14 ms）。一组攀爬约 1 分钟。悬空校验与解析重力矩一致；C1–C14 各阶段指标和 GPU 版相差 ≤3 mm。脚本 `climb_effort_cpu.py`、`analyze_hr.py`，数据与图在 `joint_torque_20261201/`。
+- 结果（v16.7，URDF 未对齐）：上限 10 / 1.2 N·m 两组都走完 21 个阶段，只有终点机身误差门没过（97 / 59 mm > 50 mm）。左后踝 lb_ankle 是唯一持续超过堵转的关节：0.5 s 持续 2.35 N·m（C12），p95 2.10 N·m，8.3% 的时间超过 1.67 N·m；上限 1.2 时 16% 的时间顶在上限。其余关节持续值 ≤1.46 N·m；落足瞬间单步冲击最高到 10 N·m 的截断上限，累计约 0.2 s，不能当持续负载看。之前用 Kd=0.1、960 Hz 跑的那组发生打滑，结果作废。
+- 追加（同日）：GPU 7680 Hz 对照组跑完 C1–C16 后停止，与 CPU 版的 30 Hz 力矩相关系数中位数 0.991、最低 0.973，最大 RMS 偏差 0.087 N·m，此后以 CPU PhysX 为准。测试报告（9 页 PDF）：`/home/artrc/Documents/六足攀爬关节力矩测试报告_2026-12-01.pdf`，源文件在 `joint_torque_20261201/report/`。
+
+## 2026-12-01 Claude Code（Sol）：关节力矩上限扫描（仿真诊断，无仓库代码改动）
+- 方法：CPU PhysX 7680 Hz 力矩控制（`climb_effort_pert.py`），18 个关节统一上限 1.4–3.0 N·m 加参考 10 N·m，共 9 档；每档 8 种工况：标称、小蓝仅在仿真中偏 x/y ±5 mm、转 ±1°（控制器不知情）、摩擦 ×0.85。共 72 次，8 路并行约 8 分钟。材料在 `joint_torque_20261201/cap_sweep/`。
+- 判定"正常"：完成 21 个阶段；没有关节持续 0.5 s 达到 ≥95% 上限；最大跟踪误差 ≤ 参考组有效工况最大值的 1.2 倍（0.035 rad）。
+- 结果：1.4 N·m 有 2/8 在 C20 失败（左后足误差 20.2 mm 刚好超过 20 mm 门）；1.6–2.4 N·m 都能走完，但左后踝持续饱和（2.4 N·m 时仍有 0.7 s）；**2.6 N·m 是全部有效工况都正常的最小值**。只有左后踝需要 >1.7 N·m（持续 2.35）；lb_knee 1.55–1.68、rb_ankle 1.5–1.6，接近 LX-15D 的堵转值。
+- **另一个问题**：9 次运行（上限 ≥2.2 N·m，包括 10 N·m 组 3/8）在 C19 STEP_A_RF_LM_RB 发生数值发散，机身 2 s 内飞出 5–17 m，这是仿真失效，不是真实摔倒，已从判定中剔除。上限 ≤2.0 N·m 时一次都没有发散。说明 C19 对 5 mm 起点误差敏感，且高力矩的显式 PD 在卡脚时会发散。原因未核实，待查。
+- 追加：精简版报告（2 页）`/home/artrc/Documents/六足攀爬关节力矩需求测试_2026-12-01.pdf`。需求统一取 2.6 N·m 档 6 个正常工况的最大值：左后踝 2.34，左后膝、右后踝、右后膝 1.47–1.55。参考组 y+5 mm 工况出现左后髋 2.05 N·m 的单次异常，未计入需求。
+
+## 2026-12-04 Claude Code（Sol）：审阅 Antigravity/Gemini 的未提交改动（只读审阅，无代码改动）
+- 对象：工作区 6 个文件（分腿髋偏航扇区 40°/32°、max_foot_planar_speed 0.14→0.20、测试门槛与金标）。其交接条目已被 f710fde 一并提交，代码本身仍未提交。
+- 复核属实：扇区方向正确（前后腿 Q_STAND 预偏 10° 朝向中腿一侧，放宽的正是这一侧）；Python/C++ 两侧一致；C++ 金标 7/9/1 全过；Python 4 个文件 126 过 / 8 失败，8 项在干净 HEAD 上同样失败（HEAD 123 过，多出的 3 项是新增用例）。
+- 发现 1（碰撞）："83° 碰撞阈值"只在 ρ=125 mm 成立。按 workspace_bounds 全范围扫描相邻腿同时到界：旧 ±30° 最小净空 +46.6 mm；新扇区前/后腿对中腿最小 −3.1 mm（ρ≈0.24–0.26 m、z≈−0.07…−0.01 m 的近完全伸展区），左右前腿/后腿对 +32.8 mm。run_real(_cpp).launch 默认 enable_link_collision_check=false，扇区原本是全工作空间的几何保证，现在不再是。正常步行（ρ≈0.125、z≈−0.115/−0.075）到不了该区。
+- 发现 2（速度）：0.20 m/s 稳态 8 s 实测，前进/横移/斜走/原地转都有 6–17% 的帧顶到控制器 4.0 rad/s 单帧限幅（lm_ankle、lm_hip、rb_hip），28–40% 的帧 >3.0 rad/s，前进/横移/斜走工作空间投影 26–49 次；0.14 m/s 为 0。Gemini 的测试走的是限加速度短程，没覆盖满速稳态；"偶发"的描述偏乐观。测试门槛被放宽（3.0→3.85 rad/s，关节余量 0.3→0.18）以适配结果。
+- 未做：未提交、未 catkin 编译、未上 Isaac/实机。等待用户决定是否收紧（例如中腿/外侧取 36°，或速度上限 0.16–0.18）后再提交。
+- 脚本：/tmp/claude-1000/s/403985638365/scratchpad/{pair_sweep2.py,speed.py}（临时）。
+
+## 2026-12-07 Claude Code（Sol）：步行截断来源诊断（只读分析，无代码改动）
+- 问题：用户怀疑工作空间/碰撞约束太保守导致步行常被截断。用 Python 控制器（与 C++ 对齐）离线回放，叠加工作区未提交的 0.20 m/s 改动，每种工况 8 s。注意指令顺序是 `[right, forward, vz, yaw]`。
+- 步行时的截断有三层：工作空间投影（β 扇区、ρ、z）、足间距 16 mm（从未触发）、**相对反馈 q_cur 的 4 rad/s 单帧步进限幅**（`control.py` 的 JOINT_VELOCITY_LIMIT）。连杆胶囊检查在 approach 模式下关闭。
+- 工作空间：前进 0.20 时只有前/后腿外侧 40° 被超出 ≤1°，约 5% 的帧；右移 0.20 时 ρ_min 超出 2–4 mm；原地偏航和前进+偏航都没有被投影。实际相邻连杆最小距离 83 mm，碰撞需要约 38 mm。在 ρ≈0.125 时扇区偏保守，但它不是当前瓶颈。另外 12-04 已查到满伸展区新扇区有 −3.1 mm，不能整体放宽。
+- 4 rad/s 限幅：理想舵机（q_cur = 上一帧 q_des）前进 0.20 时 5%、原地偏航 15% 的帧被限幅。假设舵机一阶滞后 τ=50/100 ms 时，前进 0.20 升到 67%/97%，前进 0.14 也有 52%/80%。舵机滞后量是假设，LX-15D 实测响应还没有。实机节点只在攀爬诊断里输出 clip_joints，步行没有输出。
+- 建议：录实机 q_des 与反馈，离线统计 |q_des−q_fb| 达到 0.133 rad 的帧占比，确认是否是实机慢的主因。限幅基准是否改成上一帧 q_des 属于 C++ 步态决策，等用户决定。
+- 脚本：/tmp/claude-1000/s/182664043266/scratchpad/ws/{probe.py,lag.py}（临时）。
+
+## 2026-12-07 Claude Code（Sol）：连杆受力测量方法验证（仿真诊断，无仓库代码改动）
+- 用户需求：在关节力矩之外，给出每个连杆的六维受力（轴力、剪力、扭矩、弯矩），用于机械设计和选材。
+- 验证脚本：`/home/artrc/grasp_sync_backups/link_load_20261207/probe_wrench.py hang|stand`。设置同 climb_effort_cpu：CPU PhysX，7680 Hz，力矩模式 Kp100/Kd0.8，Q_STAND 姿态，静止 1 s 平均，每次约 5 s。
+- 结论 1：Isaac Gym 刚体力传感器（`create_asset_force_sensor`，world frame）的读数是相对连杆**质心**的力和力矩，符号与"父连杆作用于本连杆"相反。
+  - 悬空、无接触时与解析值完全一致。
+  - 一旦有地面接触，读数就错了：lf 大腿水平力读 2.7/−3.0 N，应为 0.88/−0.81 N；足端连杆读 0.25 N，应为 7.2 N。所以不能用。
+- 结论 2：用施加的关节力矩反解足端接触力，再做牛顿-欧拉反推，站立时六足竖直合力 43.968 N，等于整机重力 43.968 N（误差 0.00%，这一点在推导中没有被强制满足）。PhysX 的足端接触力读数总和接近，但单足偏差达 13%（rm 6.60 vs 7.58 N）。
+- 采用方案：由施加力矩和运动学做牛顿-欧拉反推；动态过程用机身受力闭合残差作为全程校验。尚未在攀爬中跑。仍待用户确认：质量/重心参数是否已实测，以及工况和堵转工况。
+- 机器：Ultra 9 285H，16 核（6P+8E+2LP），31 GB 内存；torch 1.8.1+cpu，没有 GPU tensor 管线。
+- 追加（同日）：和 Gemini（agy -p，只读，会话 3dadbe33）讨论了「能否删掉 4 rad/s 限幅」，双方意见一致：
+  - 不直接删：舵机用 MOVE_TIME 33 ms 执行，指令突变或误差累积会让舵机猛甩。
+  - 先用 rosbag 取证（*_des 与反馈，含时间戳）：区分是滞后造成的误截断，还是 LX-15D 负载转速本身不足。如果反馈速度在 4 rad/s 以下就饱和，说明是转速不足，改基准没用，应该降速或拉长 phase_duration。
+  - 如果确认是滞后主导，方案为步行模式下 `q_des = clip(clip(q_cand, q_des_prev±4dt), q_cur±E_max)`，用两级裁剪，不写分支。E_max 按实测总滞后定值，因为速度上限约等于 E_max/τ，且 E_max ≤0.25 rad。连续顶到上限时要告警（堵转发热）。q_des_prev 在回正、断链、切模式时同步为 q_cur；HOLD 恢复时沿用原 q_des，因为带载保持有静差。
+  - 不改 command_duration_ms（servo 包只读）。
+- 追加（同日）：提交前复测工作区改动（扇区 40/32、0.20 m/s、测试与金标）。Python 4 个测试文件 126 过 / 8 失败，失败项与 12-04 记录的历史遗留问题相同。C++ 在 scratchpad 单独编译（本机 build 缓存的 conda Python 缺 em，改用 /usr/bin/python3）：climb_joint_space 5、golden_config 7、golden_trajectory 9、kinematics 1 全过；ring_native 20/21，MiddleFirstThenFourLegBodyRaise 中腿速度 31–36 > 30，在干净 HEAD 上同样失败，与本批无关。
+## 2026-11-30 ZCode 主会话（Sol）：bt_dashboard 看板重设计 + 低资源相机推流
+
+- 基线：分支 `test` @ `2b37616`；未提交。工作区另有他人未提交的 `src/docs/evidence/xiaolan_yolo_resource_20261127/post_p6_camera.launch.log`，未触碰。
+- execution_owner：Sol（2 个文件：`bt_dashboard.py` + 本日志追加；信息架构/视觉规范/相机取流策略是不可分割的设计决策，符合 ≤3 文件例外）。
+- 目标与范围：① 界面重设计为左侧图标导航 6 页（主控台/行为树/模式控制/LoRa 链路/虚拟手柄/仿真注入）+ 底部全局事件日志坞（合并 4 个日志框、来源筛选）+ CSS 令牌双主题（深色默认、localStorage 记忆、右上角切换）+ 阶段/任务/根状态去重（只在顶栏）+ 仿真注入独立成页带警示横幅与「仿真中」徽标；② 相机推流重构：优先压缩直通（彩色流是设备 MJPG，orbbec 驱动原样发 `/camera/color/image_raw/compressed`），无发布者或 3s 无帧回退 raw+cv2；画质 原画(直通/raw回退q90)/标准(480p q60)/流畅(半尺寸 q55)、帧率 2/5/8/15 运行时可切（`POST /camera_cfg`）；Tag 框图源（`~tag_image_topic`，默认 `/xiaolan/tag_detections_image`），AprilTag 未运行时禁用+409，判定=master 发布者存在性（不订阅检测话题当心跳，检测器 gate 下无订阅者不出帧），1s 守护检测器下线自动切回彩色；③ 一并修复既有 selftest 失败：重生成 `FALLBACK_TEMPLATES_JSON`（主链 46→47 节点，含 `f502e48` 加的 post-climb home）。
+- 修改文件：`src/grasp_hexapod_bt/scripts/bt_dashboard.py`（唯一代码文件）；本日志。
+- 实际运行的验证（实机 Jetson + 相机 + 临时 apriltag；`resource_profile.py` 同款 /proc 差分，60s 窗口，临时实例 `_port:=8090/8091 _lora_mode:=off`）：
+  - 基线/门槛全过：HEAD 看板空闲 1.73% → 推流 24.43%（RSS 102MB，raw 订阅相机 63.71%）；新版原画@8 直通 **3.82%**（RSS 54MB，不加载 OpenCV；相机节点 28.46%——驱动不再 MJPG 解码）；G1/G2/G3 达标（G2 目标 ≤6%，实际 -84%）。标准@8=16.83%（初测 29.6% 超标，根因=限速在解码之后，已修复为回调入口限速）、流畅@8=9.16%、原画@2=3.54%。带宽：原画 591 KB/s（设备 JPEG 质量高）、标准 282、流畅 70。
+  - G4 零订阅：无观看者时看板在 compressed/标注图/检测话题订阅者均为 0；拉流即 +1，断开 2s 内归零。
+  - G5 Tag 全链路：无检测器切换 409；拉起 `xiaolan_apriltag.launch show_window:=false` 后 `tag_available=true`、切换 200、标注图**压缩直通** 6fps/292KB/s；`rosnode kill` 检测器后 ~10s（5s 探测缓存+1s 守护）自动切回彩色且重禁用。**注意：G5f 的 apriltag CPU 采样 0.5% 是错的**——/proc cmdline 匹配到了 roslaunch 包装进程而非 `apriltag_ros_continuous_node`；检测器真实占用沿用此前实测 ~60%/核（decimate 2.0）。
+  - 离线：`py_compile` 通过；`--selftest` 全部通过（scripts 目录内、仓库根 + 完整 ROS 环境两种口径；含新增 CameraFeed 用例：直通字节一致/限速/转码尺寸/raw 回退/configure 校验/tag 守护、`/camera_cfg` 200/400/409、页面标记更新为 rail/view*/logDock/eventLog/themeBtn + 保留旧钩子）。
+  - `roslaunch --nodes joystick.launch` → `/remote_control` `/bt_dashboard` 正常；增量 `catkin_make` 通过。
+  - JS↔HTML 交叉验证：JS 全部 53 个 `getElementById` id 与全部 `data-*` 钩子在 HTML 中存在（命令/模式按钮为 JS 生成属预期）。
+  - 未运行：浏览器人工确认——本机无桌面会话，无头 Firefox 在 Jetson（无 X/无 GPU）静默失败不产出截图；已用预览服务（`~/zc_tmp/btredesign_preview.py`，假数据 8099）+ id/钩子交叉检查替代。**浅色主题与观感请用户实机确认**；`data-theme` 深色为默认。
+- 证据层级：实机（相机/apriltag 感知链路；全程未启动任何控制/执行器节点，测毕 roscore/相机已停、机器恢复会话开始时状态）。
+- 发现与未决事项：
+  1. 教训（可复用）：在本文件内做模板拼接绝不能用 `<body>`/`<style>` 这类会出现在后端字符串（如 `LoRaCodec` docstring 的 `'<body>*CK\r\n'`）里的短锚点——本次曾误删 LogBuf→JoyLink 约 985 行，靠 `git show HEAD` 逐段重建恢复；py_compile 对"内容被吞进 docstring"不报警，selftest 才暴露。
+  2. 限速必须在解码/编码之前（回调入口），否则标准/流畅档为 15Hz 全部帧付费（29.6%→16.8%）。
+  3. 原画直通带宽 591 KB/s 高于旧 cv2 q70 的 333 KB/s（设备 MJPG 质量高、零编码换带宽）；在意带宽用「标准」档。
+  4. 相机彩色压缩直通成立依赖：设备 MJPG + `enable_image_transport_plugins:=false`（launch 现值）——驱动对该组合显式 advertise `/compressed`（`ros_setup.cpp` `isMjpgColorStream` 分支），已实机确认发布者存在。
+  5. 既有未决不变：`resource_profile.py:35` 精确名 `/bt_dashboard` 仍匹配不到 `anonymous=True` 节点（本次实测用 PID）；`0.0.0.0:8080` 无鉴权；`joystick.launch` 注释与 `grasp_hexapod_msgs/README.md:53` 的"看板转发 sim_manual"表述与现状不符，未改。
+  6. 新增 ROS 参数：`~tag_image_topic`（默认 `/xiaolan/tag_detections_image`；独立 `xiaolan_apriltag.launch` 场景需 `_tag_image_topic:=/tag_detections_image`）；`~camera_quality` 语义改为 `raw|std|smooth`（旧整数 70 兼容映射 std）。
+- 下一步：用户实机浏览器验收（观感/浅色/手柄页/相机开-关-开回归）；确认后按惯例由用户决定是否 commit。
+
+## 2026-11-30 ZCode 主会话（Sol）：惰性感知链 步骤 1 开工（分支 perf/lazy-perception）
+
+- 用户批准《惰性感知链：话题级 + 进程级实施计划》。本轮只做步骤 1（话题级）；步骤 2（AprilTag 进程按需启停）待步骤 1 验收（A/B/D 组）通过后另开。
+- 基线 `test` @ `2b37616`；新分支 `perf/lazy-perception`（已检出）。工作区另有未提交改动（本文件、`post_p6_camera.launch.log`、`bt_dashboard.py`）非本批，不动。
+- execution_owner：Luna（子代理，effort high，单线程单写者；跨 grasp_hexapod_bt_control / grasp_hexapod_control / xiaolan_yolo_detection 三包 + 测试 + 文档）。合同：`/home/artrc-gflz/zc_contracts/CONTRACT_LAZY_PERCEPTION_STEP1_20261130.md`。
+- Sol 本轮写入（计划内、合同外）：`src/xiaolan_yolo_detection/tests/resource_profile.py` 加 `--proc-only`（不订阅任何话题的空闲测量模式）；新增 `tests/lazy_wake_probe.py`（mode_status→首条 perception_status / 首个 detected target / 首条 tag 的唤醒时延探针）。
+- 验收门槛（计划摘要）：空闲 yolo/3D ≤3% 单核；唤醒 p95 ≤1.0 s（首条状态）/1.5 s（首个 TARGET；步骤 2 冷唤醒 ≤1.5/4 s）；终态 1 s 内退订；闭环 e2e 4/4；实机 approach 三轮结论不变；证据目录 `src/docs/evidence/lazy_perception_<日期>/`。
+- 未做：commit/push；实机测量；步骤 2。
+
+## 2026-12-08 ZCode 主会话（Sol）：perf/lazy-perception 撤销分支拓扑并入 test
+
+- 用户要求不保留分支拓扑：上述两条 2026-11-30 条目对应的工作提交 `721e9b6` 已 cherry-pick 到 `test`（基线 `origin/test` @ `e8d9c38`，含其上 8 个新提交），本提交即为其落地。冲突仅 `CLAUDE_HANDOFF.md`（双方尾部追加，两侧条目均保留；11-30 条目现位于 12-01 条目之后，为冲突按侧保留的顺序结果）。
+- 原 `perf/lazy-perception` 分支随之删除；原提交 SHA `721e9b6`（gc 前可用 `git branch <名> 721e9b6` 找回）。本文件、`post_p6_camera.launch.log` 的追加内容随提交入库。
+- 验证：全部改动文件 `py_compile` 通过；`bt_dashboard.py --selftest` 全过（含 CameraFeed 新用例）；`catkin_make` 增量构建全过（在 origin/test 8 个新提交之上）。
+- 未推送 origin/test，由用户决定。
+- 遗留待办（沿用上文两条 11-30 条目）：① `~on_demand`/`~perception_on_demand` 默认 true 但无 launch/yaml/文档落参；② `DockMode::onRunAllocated/onRunFinished` 未按 run 判别，与 `mode_base.h` 契约不符（抢占窗口极窄）；③ 步骤 2（AprilTag 进程按需启停）与实机 A/B/D 组验收未做。
+||||||| constructed merge base
+
+
+## 2026-12-07 Claude Code（Sol）：连杆受力测量结果（仿真诊断，无仓库代码改动）
+- 报告：`/home/artrc/Documents/六足连杆受力测试报告_2026-12-07.pdf`（6 页）。数据和脚本在 `/home/artrc/grasp_sync_backups/link_load_20261207/`：`link_load_sim.py` 记录，`link_load_analyze.py` 反推，`link_load_stats.py` 统计，`link_load_cases.py` 导出有限元工况，`run_all.sh` 一键重跑 6 个工况（约 1 分 40 秒），`report/build.py` 生成 PDF。
+- 设定（用户确认）：力矩上限 10 N·m（按需求输出，不受舵机能力限制）；工况为 v16.7 攀爬（标称、小蓝偏 x/y ±5 mm）和平地步行 0.14 m/s（站立、前进、右移、原地转；步行时移走小蓝）；URDF 质量参数未对齐（4.48 kg）。代码基线 d214a4c。
+- 方法：每 32 个物理步（240 Hz）记录一次全部刚体状态、窗口内平均施加力矩和逐步的接触标记。由施加力矩反解足端接触力，再用牛顿-欧拉求各连杆两端截面的内力。
+  - 腿在空中时接触力直接取 0，关节真实力矩由牛顿-欧拉得到，从而包含 PhysX 限速力。
+  - 着地的腿如果在窗口内碰到 PhysX 限速（4.8 rad/s），该窗口标为不可信并剔除，每条腿占比不超过 1.2%。
+  - 校验：机身受力闭合残差 p95，步行 1.7%，攀爬不超过 0.44%。攀爬中有 15–22% 的时间机身贴着小蓝，这部分没法做闭合校验。
+- 结果（持续 0.5 s，6 条腿 × 全部工况取最大）：
+  - 胫杆轴力 −27.4 N（压，左后腿，C15）；大腿近端合成弯矩 2.78 N·m，扭矩 1.87 N·m（左中腿，y+5 工况，C20）；髋座合力 27.2 N、合力矩 3.32 N·m；单足最大 29.7 N。
+  - 攀爬的载荷是步行的 1.4–3.2 倍。240 Hz 峰值是持续值的 2–6 倍，来自落足冲击，只作参考。
+- 发现：
+  1. Isaac 刚体力传感器在有接触时读数错误。
+  2. 原步行场景里小蓝在 y=0.8 m，"前进"会撞上它。
+  3. x+5 和 y−5 工况在 C19 左后脚打滑（足速 0.5–0.7 m/s），随后左后胫杆（6 mm 方条）接触小蓝的那一个物理步，足速从 0.58 m/s 跳到 12 m/s，仿真发散。限制 max_depenetration_velocity、减小机器人接触偏移、增加 TGS 迭代次数或子步数都无效。x+5 改用 PGS 不发散，但终点机身误差 0.80 m，说明攀爬本身在这里失败。这是 C19 的鲁棒性问题，留待攀爬侧处理；这两个工况的统计只取 C1–C18。
+- 追加：在 e8d9c38（步行 0.20 m/s）上补跑了步行。持续载荷与 0.14 m/s 相差在 ±25% 以内（最大约为攀爬的 70%），峰值更高；接触腿碰到限速的窗口占 4.2%。报告结论不变，报告中的步行数据仍是 0.14 m/s。
+- 待办：质量参数实测后，执行 run_all.sh、link_load_stats.py、link_load_cases.py，再执行 report/figures.py 和 build.py 重出报告。
+
+## 2026-12-07 Claude Code（Sol）：连杆受力结果交 agy（Gemini 4 Neon High）对抗审查（仿真诊断，无仓库代码改动）
+
+- 方式：两轮 `agy -p`（conversation 64c88bec-8b97-4295-ba52-9fea9f6f6ad5），Neon 只读审代码与 npz；我逐条复核后回应。脚本/数据：`~/grasp_sync_backups/link_load_20261207/`（新增 `run_sens.sh`、`run_sens2.sh`、`sens_compare.py`、`runs/sens/`、`out/sensitivity.json`；旧统计备份在 `out_v2_before_review/`）。
+- 已证实并修复：机身接触判定 `bcon` 是假阳性（20 mm contact_offset 的零力接近对；5 个攀爬工况机身真实接触为 0）→ `link_load_analyze.py:153` 改为 `cstep>0 | lambda>0`。重统计后闭合校验覆盖 100%、残差 p95 ≤0.42%；**持续值不变，240 Hz 峰值降 25–50%**（足 164→114 N，大腿 Mb 11.5→8.6 N·m）。高残差窗口集中在 30 Hz 指令阶跃后的窗口。
+- 已证实：`climb_yp` C20 左后脚卡在小蓝下沿（144 窗口 Fz<−1 N，最小 −38 N），原报告大腿/髋座/小腿扭矩的最大值都来自它。剔除后 Kp100 包络：大腿近端 |Mb| 2.78→2.38，大腿 T 1.87→1.54，髋座 |M| 3.32→2.69，小腿 T 2.10→1.72，胫杆近端 |Mb| 2.44→2.38 N·m；足力/轴力不变。
+- 敏感度（标称攀爬，CPU 7680 Hz）：Kp=50/30 攀爬预检全部 SUCCESS（终态机身误差 2.0–2.5 cm；Kp=100 为 9.7 cm FAILED，位置模式 CPU 参照 7.8 cm FAILED）。Kp50 5 工况包络：大腿 |Mb| 1.81、胫杆近端 |Mb| 1.54、髋座 |M| 1.85 N·m，足 27.3 N、胫杆 N 26.6 N。按 Neon 分析，差异来自 Kp50 机身微沉、支撑腿从 3 条变 4–5 条，不是腿间水平内力变小（Σ|Fxy| 两者相近）。
+- substeps 4/8、iter 32 的大腿弯矩更大（至 4.2 N·m），但已证实是 PhysX 摩擦数值蠕滑：lm/rm 支撑脚在水平力远小于摩擦极限时外滑 10–67 mm（sub2 ≤0.3 mm），不可用。sub4+it32、sub8 在 C19 发散；Kp50/30+sub8 在 C4 跟踪超时。
+- 结论：竖直载荷相关量稳健（足 26.6–29.6 N、胫杆轴压 25.4–27 N、髋座合力 24–27 N）；弯矩/扭矩取决于舵机刚度（Kp50↔100 相差 1.3–1.6 倍），需实测 LX-15D 刚度后定。Neon 给出的不依赖仿真故障上限（|τ|≤1.67、单足 Fz≤mg、攀爬 p95 位形）：大腿 |Mb| 4.3、大腿 T 2.95、胫杆近端 |Mb| 3.55、小腿 T 2.77、髋座 |M| 5.22 N·m（我核了 M_w,thigh = τ_knee + L1·Fz 的恒等式，其余未逐项复核）。
+- 未做：报告 PDF 未更新（仍是审查前版本）；步行未用 Kp50 重跑；`link_load_analyze.py:102` 的 lambda=0 接近点权重和按单腿屏蔽的门控未改；L 形胫杆弯角截面、FE 表远端符号说明、雨流谱未做。
+
+## 2026-12-07 Claude Code（Sol）：连杆受力报告按审查结果更新（仿真诊断，无仓库代码改动）
+
+- PDF：`~/Documents/六足连杆受力测试报告_2026-12-07.pdf`（8 页，审查修订版，覆盖原 6 页版；旧模板 `report/template_v2_before_review.html`、旧统计 `out_v2_before_review/`）。
+- 统计改动（`~/grasp_sync_backups/link_load_20261207/`）：`link_load_stats.py` 按时间窗剔除 climb_yp 卡脚 35.9–37.6 s（左后脚 Fz<−1 N 从 C19 的 35.97 s 持续到 37.43 s，172 窗口）；胫杆新增 L 形弯角截面（`link_load_analyze.py` 的 `BEND_S/BEND_E`，离踝 35 mm、外偏 17.5 mm，取自 ankle_link.STL）；`python3 link_load_stats.py kp50` 生成 `out_kp50/`（Kp50 步行 + 5 攀爬）。`link_load_cases.py` 同步剔除、加弯角、表头注明远端行取负号。
+- 新增 `fault_bound.py` → `out/fault_bound.json`：对 22301 个支撑姿态，|τ|≤1.67、0≤Fz≤mg、|Fxy|≤1.5·Fz、准静态，顶点枚举求各截面分量上限。最大值：大腿近端 |Mb| 4.84、大腿 T 5.67、小腿 T 4.04、胫杆近端 |Mb| 4.63、弯角 |Mb| 3.93、髋座 |M| 7.26 N·m，足/髋座 |F| 71.5 N，胫杆轴压 71 N。
+- 正常工况包络（持续 0.5 s）Kp100 / Kp50：大腿近端 |Mb| 2.38/1.81，大腿 T 1.47/1.18，小腿 T 0.98/1.12，小腿远端 |Mb| 2.36/1.52，胫杆近端 |Mb| 2.38/1.54，弯角 |Mb| 2.14/1.47，髋座 |M| 2.39/1.85 N·m；足 29.7/27.4 N，胫杆轴压 27.2/24.8 N。弯角弯矩小于近端，不是控制截面。左后踝持续力矩 Kp100 2.35、Kp50 1.52 N·m。
+- 重跑顺序：`run_all.sh` → `link_load_stats.py` → `link_load_stats.py kp50`（需先 `run_sens2.sh` 与 kp50_walk）→ `link_load_cases.py` → `fault_bound.py` → `report/figures.py` → `report/build.py`。
+
+## 2026-12-08 Claude Code（Sol）：实机运动诊断程序 motion_diag（已推送 origin/test）
+- execution_owner：Sol 实现；Luna（haiku，low）只做"自动起 launch 失败路径"验证。外部审查：agy（Gemini 4 Neon High）三轮，conversation 335dbe73-8fb8-45d4-8780-adc892a32323。
+- 一键入口：工作空间根目录 `./motion_diag.sh`（source 环境 + OPENBLAS/OMP 单线程）。程序自己 roslaunch `control_only.launch start_remote:=false start_dock_perception:=false servo_diagnostics:=true`，自检 → 录包 → home → walk → 按计划发 /cmd_vel（直行/横移/斜行/原地转/组合，quick 2 档 / full 4 档，最高 0.20 m/s）→ 停步 → 存包 → 关控制链 → 自动分析。空载 noload.bag、负载 load.bag 各一个，结果在 `~/motion_diag/<时间>/`。舵机节点在空载→负载之间不重启（重启会整板卸力，见 servo_side_node.cpp:130）。
+- 改动：`grasp_hexapod_bt_control/scripts/motion_diag.py`、`motion_diag_analyze.py`（新）；`control_only.launch` 加 `start_remote`（默认 true，不影响原用法）；CMakeLists 安装两个脚本；根目录 `motion_diag.sh`。grasp_hexapod_servo 未动，控制律未动。
+- 急停：回车 / Ctrl-C / 手柄任意键 → 持续零速 + 续 /grasp_hexapod/hold_motion 租约冻结（home 期间同样冻结）；人回车后落腿结束。测试时不起遥控节点（它空闲也发零 /cmd_vel，且 X/Y/LB/START 会触发攀爬/对接）。
+- **关键发现（代码推导，待实机数据确认）**：walk 模式六条腿都走 joint_override，单帧限幅相对反馈 q_cur，所以每帧步长 ≈ v·(dt+L)，控制器允许的关节速度上限 = 4/(1+L/dt) rad/s：L=35 ms → 1.95，66 ms → 1.33，100 ms → 1.0；摆动规划 3 rad/s。实机延迟 ≥35 ms 时控制器即截断摆动腿（算法侧限速）。报告直接给出实测 L 与此上限。
+- 验证：py_compile；伪硬件端到端（roscore + 两块伪舵机板（一拍延迟、限速 5/3 rad/s、rm 2% 读失败）+ 真编译的 bt_control_node + pexpect 操作员）：完整空载+负载（含组间跳过）通过、急停冻结→落腿通过；Luna 验证无硬件时自动 launch 60 s 失败 → 提示 + 手动命令 → q 退出、无残留进程。伪硬件测出 L 55–58 ms（真值 33–66 ms）。未上实机。
+- 实机前：在机器人上 `git pull` 后 `./build_release.sh`（launch 新参数需要编译后的 devel 环境），然后 `./motion_diag.sh`。
+- 未做（用户决定收窄范围）：舵机直驱表征、三足静立力矩、bt_control 诊断话题、温度读取、总线频率扫描。
+- 推送前已变基到远端 159af3c（行为树界面和小蓝识别；只新增模式钩子，不影响 walk/home），重编后急停端到端复测通过。
+
+## 2026-12-08 Claude Code（Sol）：motion_diag 首次实机结果（无代码改动）
+- 数据：用户提供 archive.tar.gz（同事机器 ca2be39 跑的 quick 档，空载 20261208_152806、负载 20261208_153321 分两次运行），解压在会话 scratchpad，未入库。
+- 舵机总线健康：两板稳定 30.0 Hz，18 关节全程仅 ID11 读失败 1 次、少量重试；反馈传输 p95 ≈ 2 ms。
+- 总延迟 L ≈ 95 ms（各关节 85–105 ms）。从包里直接核对：连续被单帧限幅时实测关节速度中位数 ≈ 1.1 rad/s，与 4/(1+L/dt)=1.04 吻合；摆动规划 3 rad/s。0.10 m/s 时 73–92% 的帧、0.20 m/s 时 95–99% 的帧至少一个关节被截断，主瓶颈是控制器限幅（相对滞后反馈），不是舵机速度。
+- 负载：扣延迟误差 p95 从空载 ≤1.9° 升到膝/踝 3.3–7.4°（rm_knee 6.4°、rm_ankle 7.4°、lm/lb 也 >4.5°），结束静止仍有 rm_knee 5.7° 偏差，负载下刚度/力矩不足。
+- 缺口：包里没有 IMU（control_only 不起 IMU），落地时机身实际速度/偏航无法直接测；舵机真实最高速度被限幅遮住，测不出。
+
+## 2026-12-08 Claude Code（Sol）：首次实机结果与 agy 联合分析（无代码改动）
+- agy（Gemini 4 Neon High，conversation 8df8ab6c-4aa8-4ba1-b0c5-3d926864aa4c）用纯 Python 解析 bag 独立复算；报告 Artifact：https://claude.ai/artifact/9dBT1EF8NMypDy8YvAZMD7 （私有）。
+- 修正上一条记录：①总线每圈 26–28 ms / 33.3 ms（85%），一次重试即 overrun，ID11 两次均失败、右板 USB 串口 6 次 overrun；②L 空载 103 ms（1 ms 网格），另有控制器看到的反馈年龄 16–21 ms，正确上限 0.133/(L+年龄)≈1.1–1.3 rad/s，4/(1+L/dt) 只是误差抵消；③0.10 m/s 时被截的几乎都是摆动腿，推进仍有约九成；0.20 m/s 时支撑腿也被截（86–88% 帧），运动学积分推进比空载 52–56%、落地 40–58%，0.95 rad/s 转 48–57%；④舵机能否跟上 3 rad/s 未证明：写入时领先 0.12–0.25 rad 时空载实测中位仅 1.46–1.75 rad/s。
+- 负载：中腿膝支撑相下垂 2.8–3.3°；rm_ankle 误差以动态为主（去均值 p95 7.1°）；7.7 min 上力站立零漂移，抱离地面 rm_knee 由 4.5° 回 0.2°。
+- 软件可砍延迟：command_duration_ms 33→0–15（launch 参数），舵机节点相位对齐/读算写流水线（改只读包，需用户批准）→ 估计 L 降到 55–70 ms。
+- 待用户决定：是否降 command_duration_ms 做 A/B；是否改步态参数或限幅基准（C++ 步态，需用户点头）；下次测试补 IMU + 单关节阶跃 + duration 扫描。
+- 分析器待改：上限公式、单帧差分、剔除人工暂停、"反馈传输"改名、补摆动/支撑分组和运动学推进比。
+
+## 2026-12-08 Claude Code（Sol）：行走跟踪守卫（算法优化，未上实机、未推送）
+- 用户决定：暂不再实测，只做算法优化后直接上实机看效果。execution_owner：Sol 实现；agy（conversation 8df8ab6c-…）审方案 + 审实现一轮（6 条意见，已处理 2/3/4/5，1 部分采纳，6 为上机流程提醒）。
+- 问题：walk/approach 的单帧限幅相对滞后反馈 q_cur（实测闭环滞后 ~100–120 ms），关节被压到 ~1.1–1.3 rad/s，0.20 m/s 只走出 40–55%。
+- 改动（`control.h` WalkTrackingGuard / `control.cpp`）：只在 mode==approach 且 mission 空闲、非回正/攀爬准备帧生效：
+  1. 单帧限幅改相对上一帧目标（4 rad/s）；切入步态首帧仍相对反馈。
+  2. 相对反馈硬包络 0.40 rad（卡腿时最大顶力误差，旧算法 0.133）。
+  3. 失步判定：延迟对齐误差 max|q_cur − q_des[k−4]| > 0.40 连续 6 帧；或卡死（最近 30 帧反馈摆幅 < 0.25 × 同窗口中"≥10 帧前"那段目标摆幅，且后者 > 0.20 rad；对 0–10 帧任意纯延迟不误报。首版按固定 4 帧对齐，伪硬件 1 帧延迟下误报，已改）。失步 → 出问题关节冻结在反馈、其余停在上一帧目标；bt 停步 HOLD、本次调用失败；锁存期间只允许 home（resetToStand→setMode 清除）。HOLD 租约恢复时 clearWalkGuardHistory()。
+  默认构造关闭（金标/Python 对齐不变）；bt 参数 `~walk_tracking_guard` 默认 true，`control_only.launch walk_tracking_guard:=false` 回退旧行为；其余 `walk_guard_*` 参数可调并有范围校验。
+- 离线验证：舵机在环仿真（scratchpad sim_walk.cpp：真 C++ 控制器 + 两板时序 + 拟合舵机模型：纯延迟 15 ms、P 30、加速度 70、限速 1.5–4.5 未知）。推进比（实际/指令）旧→新，限速 2.5：前进 0.2 48→73%、横移 0.2 21→54%、斜走 20→52%、转 0.95 44→79%、后退 0.2 44→72%；0.1 档 84→88%。限速 1.5 时新 53/38/61%。正常行走无误报：延迟误差最大 0.24 rad（阈值 0.40），卡死比最小 0.51（阈值 0.25）；纯延迟 1–8 帧、0.1/0.2 m/s 无误报（gtest），10 帧 0.2 m/s 判失步。横移/斜走规划上限本身只有 73%（理想舵机）。
+- 测试：新增 `test/test_walk_guard.cpp`（6 项：滞后舵机不截断不误报、1–8 帧任意延迟不误报、大腿/膝卡死 1.5 s 内判失步且冻结在反馈、腿塌判失步、HOLD 暂停恢复不误报、回正+攀爬整链守卫开/关逐帧一致）；golden_trajectory/kinematics/config 通过；伪硬件端到端 drive/drive2 通过（守卫开）。
+- motion_diag_analyze.py：按 preflight.json 的 bt 参数（或数据推断）识别守卫，限幅统计/结论随之切换。
+- 上机：`git pull && ./build_release.sh`；先架空 0.10→0.20 m/s，再落地。若日志出现 "Walk tracking fault" 需先 home。未做：舵机节点流水线（只读包）、command_duration_ms、步态时钟降速、步态参数。
+- 2026-12-08 已推送 origin/test（ca2be39..03c7ee8，含 dc103f1、537a384 两条交接记录）。
+
+## 2026-12-09 Claude Code（Sol）：新舵机单腿回放对比（无代码改动）
+- 数据：用户提供 `~/Downloads/noload_merged.bag`：full 档空载诊断（旧算法，守卫未开：|目标−反馈| 最大 0.133），左前腿多了 `/lf_pos_actual`（新舵机，单腿空载，回放同一串 lf 目标）与 `/lf_pos_replayed`（原旧舵机反馈对齐到回放时间轴，与 /lf_pos 差 0.3° rms）。回放的 command_duration / 频率未知。
+- 结果（18 个运动段，同一目标）：延迟 旧 78–86 ms / 新 88–90 ms；扣延迟误差 rms 旧 0.8–0.9° / 新 1.4–1.8°（p95 1.6–1.9° / 2.6–3.5°）。速度跟随比（100 ms 平均速度，实际/指令）在指令 1.5–2 rad/s 档：大腿 旧 0.92 / 新 0.99，膝 0.84 / 0.55，踝 0.78 / 0.55；1–1.5 档膝 0.91 / 0.72。新舵机更平滑但快速摆动跟不上，膝最明显；静止零偏 ≤0.6°。
+- 局限：旧限幅下目标最多领先 0.133 rad，指令速度 ≤2 rad/s，测不出新舵机最高速度；守卫开启后目标会领先到 0.4 rad、要求到 3 rad/s。
+- **更正（同日，用户指出）**：`/lf_pos_replayed` 是回放时给新舵机的期望（内容≈旧舵机实测 lf_pos），旧舵机的目标才是 `/lf_des`。上一条把新舵机拿 lf_des 当输入比较，结论作废。正确配对：旧 lf_des→lf_pos 延迟 80–85 ms、扣延迟误差 0.8–0.95° rms；新 replayed→actual 最优对齐 −15～−5 ms（不扣延迟误差 1.35–1.93° rms，旧不扣延迟 3.5–4.1°）。频响：新舵机 0.5–1 Hz 增益 1.05–1.13、延迟约 −10～−20 ms（超前），>1.5 Hz 迅速衰减（2 Hz 0.75、2.5 Hz 0.4、3 Hz 0.2–0.3）；旧舵机 ≤3 Hz 增益 0.9–1、延迟 75–90 ms。用户判断新舵机加了前馈：与"外推预测 + 低通"特征一致（消除延迟、低频略过冲、带宽约 2 Hz，膝快速抬腿峰值少 2–3°）。待确认前馈在舵机固件里还是回放脚本里；输入是平滑轨迹，未测 30 Hz 阶梯目标和 3 rad/s。
+- **再更正（同日，与 agy 联合复核，conversation 8df8ab6c-…；报告 Artifact https://claude.ai/artifact/HfTBpsp6bCRhXzpJ5wWy3Y 私有）**："零延迟/前馈"不是舵机固件行为，是时间轴提前量：①18 段起步，新舵机比 replayed 早动（中位 大腿 −33、膝 −66、踝 −16～−33 ms），相对 lf_des 晚 46–100 ms（因果）；②上一条 −15～−5 ms 混入了期望 ZOH/实测线性插值的口径偏差（约 16.7 ms），同口径 replayed→actual 为 +9/+9/0 ms；③同口径 lf_des→lf_pos 96/95/103 ms、扣延迟误差 0.56/0.65/0.79°，lf_des→actual 106/105/105 ms、1.73/1.52/1.31°；新舵机 2 Hz 增益约 0.7、3 Hz 约 0.2（旧约 0.9/0.85）；膝单帧最大速度 1.78 vs 2.64 rad/s；编码器 0.135° vs 0.24°（replayed 已按新刻度量化）。agy 单方未复核：双向冲激响应 31–45% 未来输入能量；提前 99–115 ms + 二阶（约 2.0 Hz，ζ≈0.64）拟合；延迟随摆幅 −29→+46 ms。待用户确认：回放发的是 replayed 还是 lf_des、是否预读未来帧、合并是否做过时间对齐、新舵机参数。建议：硬时间戳阶跃/正弦、读舵机参数、带载回差；控制侧可做步态前瞻补偿（改 C++ 步态，需用户同意）。agy 报告中"修复 impl.diff 6 个 bug"一条已过时。
+
+## 2026-12-09 Claude Code（Sol）：行走第二轮优化方案（与 agy 讨论，未动代码，待用户批准）
+- 方案 Artifact：https://claude.ai/artifact/XnaW8bnimxhxvqP5gF2jZv （私有）。agy 审查原文在会话 scratchpad `agy_plan2/agy_plan_review.md`。
+- 舵机在环仿真 scratchpad 曾被清空，已从会话记录恢复并复现（守卫 73/54/79%、旧 48/21/44%），备份在 `~/grasp_sync_backups/servo_loop_sim_20261209/`（未入库）。
+- 仿真结论：理想舵机纯延迟 0 与 50 ms 推进比相同，100 ms 起守卫包络截断（27–38%），150 ms 前进 66%——提前量前馈对开环匀速行走无益；包络放宽到 1.0 只多 0–4 点；插补 16 ms +1–4 点，流水线+16 ms 横移 54→65%；舵机限速 1.5↔4.5 前进 53↔79%（最大变数）。
+- agy 发现并经 Claude 复现：metrics.py 3 mm 阈值低估推进（理想前进 0.1 89→98%、前进 0.2 81→98%、转 94→98%，阈值 0.1 mm）；横移/斜走摆动足端低于地面 1.6 mm（agy 2.1 mm）。已核对 transfer_frames=lround(0.05×30)=2。待统计：横移落点 projectWorkspace 裁剪次数、0.2 m/s 基础摆动速度 3.9–4.1 rad/s。之前所有推进比都用同一估计器，相对比较有效、绝对值偏低。
+- 排序：0 仿真入库+估计器/插值口径修正+新舵机与负载模型 → 1 摆动轨迹（抬腿曲线防下弓、transfer 2→1 帧，不缩短 phase_duration）→ 2 跟踪降速（dt_eff=s·dt 全步态同步，滞环 0.18/0.13 rad，s_min 0.45）→ 3 command_duration_ms 透传（默认 33）→ 4 膝重力下垂前馈（50–60% 欠补偿、≤3.4°、换相平滑、独立开关）→ 暂缓：提前量前馈（视觉闭环需要时）、舵机流水线（需另批）→ 不做：q+T·q̇ 形状前馈、放宽包络。1/2/4 改 C++ 步态需用户批准。
+
+## 2026-12-09 Claude Code（Sol）：行走优化第 0、1 步落地（本地提交，未推送）
+- 用户澄清：优化对象是现有六足（现有舵机 + 现有仓库代码），新舵机只是选型，方案里去掉新舵机建模。
+- 744f4a0：舵机在环仿真入库 `src/grasp_hexapod_control/bench/servo_loop/`（sim_walk.cpp、build.sh、analyze.py、README）。推进比主口径改为几何接触（足端 ≤ 最低 3 足均值 + 1 mm），另输出规划上限（规划支撑状态）、旧 3 mm 口径、规划下弓。旧口径系统性偏低，以后对比实机包要用同一口径重算。
+- 第二个提交（Luna 执行，Sonnet/medium：C+++Python+金标三处耦合）：抬腿鼓包 64u³(1−u)³ → 16u²(1−u)²，交接 0.050 s → 1/30 s（30 Hz 下 2 帧 → 1 帧）。C++ 与 Python 同步，金标重导：reset_then_walk 改变（最大 0.766），攀爬、对接金标差 0。golden 9/9、config 7/7、kinematics 1/1、walk_guard 6/6；pytest parity + approach_navigation 9 passed。
+- 仿真（新口径，现有舵机 kp30 dly15ms D33 守卫开）改前→改后：限速 2.5 时前进 88→93、横移 70→78、斜走 69→78、转 92→92、后退 87→93，速限截断约减半，抬腿 +1–2 mm；限速 1.5 时 66/47/45 → 76/64/60；理想舵机横移规划下弓 −1.65 → 0 mm。无失步误报。
+- 注意：`./build_release.sh` 全量构建因 Orbbec SDK `extensions` 目录缺失而失败（与本改动无关），用 `--pkg grasp_hexapod_control` 构建通过。
+- 实机风险：交接只剩 33 ms，两板时差 15–30 ms 时共同支撑更短；四次鼓包离地、触地有加速度跳变（舵机低通会平滑）。上机先看横移和斜走是否有落地冲击或机身下沉。
+- 下一步（待用户）：第 2 步跟踪降速；第 3 步 command_duration_ms 透传；第 4 步膝下垂补偿。
+
+## 2026-12-10 Claude Code（Sol）：行走优化全部可改项落地（本地提交，未推送）
+- 用户：“所有能修改优化的，都先优化”。舵机包只读未动；提前量前馈用户确认无用，不做。
+- 27537f2：phase_duration 0.50→0.40 s（C++/Python，金标重导，仅 reset_then_walk 变）；command_duration_ms 默认 33→20（run_real_cpp/run_real/run_real_ring_cpp；control_only.launch 新增该 arg 并传给舵机 launch）；run_real_ring_cpp max_linear_speed 0.30→0.20。test_real_mode_routing.py：相位断言 0.40，84 帧急变指令见证测试 velocity_clips ≤ 3（0.40 s 下“前进+偏航 1.2”后停步段 3 帧单帧限幅，余量 0.312 rad、无碰撞），两处硬编码 15 帧改为由 phase_duration 推导。该文件基线 8 个既有失败（攀爬/launch）不变。注意：之前的验收没跑 test_real_mode_routing.py，以后步态改动必须跑。
+- a826b32：膝下垂前馈（默认关，control_only.launch `walk_knee_sag_comp:=true`，`walk_knee_sag_ref_deg` 3.0、`walk_knee_sag_gain` 0.5）。静力学最小范数分重量，膝力矩按“A 组三足 rm=ref_deg”标定，只叠加在发出的膝目标，限 0.06 rad、0.03 rad/帧；Q_STAND 下三足中腿 1.5°、角腿 1.28°、六足 0.68°。关闭逐位不变。补偿经 planSwing 的 IK 初值（q_des）对规划足端有 ~6e-12 m 影响（测试容差 1e-9）。last_override 无效时不再叠加（Sol 修）。gtest test_knee_sag_comp 6/6。
+- 下一提交：motion_diag_analyze.py 每个 move 段输出“推进 实测%/目标%”，与 bench 同口径（合成包验证实测列与 bench 差 ≤1 点；目标列用几何接触，横移/斜走比 bench 规划口径低 3–4 点，属口径差）。
+- 不做：跟踪降速（仿真无收益，1.5 rad/s 时反降 1–3 点）；降抬腿高度到 3 cm（更差）；放宽包络。
+- 仿真累计（现有舵机拟合模型，新口径推进%，前进/横移/斜走/转/后退）：限速 2.5：88/70/69/92/87 → 94.5/90/89/95/95；限速 1.5：66/47/45/70/66 → 84/80/72/72/84。
+- 守卫与膝补偿只在 control_only.launch（bt 节点）入口；launch_real_cpp.sh→run_real_cpp.launch 入口（run_real_cpp 节点）没有，步态改动两者都有。
+- 构建：全量 build_release.sh 因本机缺 Orbbec SDK extensions 失败，用 `--pkg grasp_hexapod_control` / `--pkg grasp_hexapod_bt_control`。导出金标用 /usr/bin/python3（conda python 缺 cv2）。
+- 上机检查：横移/斜走落地冲击与机身下沉（交接 1 帧）；急停转向顺畅性；20 ms 插补是否顿挫或异响（不行就 command_duration_ms:=33）；然后打开膝补偿对比中腿下垂；用新分析器的推进列对照仿真。
+
+## 2026-12-10 Claude Code（Sol）：agy 代码审查修复 + cpp 实机链路接守卫 + 新舵机第二包（本地提交，未推送）
+- **用户明确：实机全部走 cpp 链路**（launch_real_cpp.sh → run_real_cpp.launch → RealControlNode）。control_only.launch（bt 节点）只是 motion_diag 测试路径。以后实机功能先接 RealControlNode。
+- 9822d59（agy 审查修复，Luna Sonnet/high）：command_duration_ms 默认改回 33（舵机全局参数，影响已验收攀爬/对接；仿真高估 20 ms 收益），20 只作 `command_duration_ms:=20` A/B；control_only.launch max_linear_speed 0.30→0.20、max_yaw_rate 1.55→1.03；膝补偿只在本帧 commit 且 IK 收敛时推进，clearOverrideState 与 GraspController::setMode 清零，偏置为 0 时不碰输出；新增 ApproachMode::setGaitTiming 和 bt 参数 walk_phase_duration（0.40）/walk_transfer_duration（0.0333，下限容差 dt−0.1 ms）；见证测试限幅帧须在停步段（序号 ≥54）。gtest knee_sag_comp 10/10，bt 包 gtest 全过。仿真（D33，0.40 s，守卫开，限速 2.5）：前进/横移/斜走/转/后退 92.2/84.1/86.2/89.8/91.2。
+- b5da40b（Luna Sonnet/high + Sol 补）：RealControlNode 接入守卫（walk_tracking_guard 默认开）、walk_guard_*、膝补偿（默认关）、步态时序参数；失步只报一次、Hold、BT walk/approach 判失败；锁存期间只接受 B/BT home（A、X、Y、其它 BT 模式拒绝）；BT HOLD 结束清守卫历史。run_real_cpp.launch / control_stack_cpp.launch 加 6 个 arg。ring launch 是 RingControlNode，未动。`bench/e2e_walk_fault.py`（/usr/bin/python3 运行）伪两板硬件 15 条断言全过：正常走无误报；rm 膝卡死 0.87 s 报失步并冻结；A/X 被拒；B 回站后恢复。
+- **关键发现**：不开守卫时，calJointPoses 单帧限幅以反馈 q_cur 为基准，舵机滞后时目标被拖回 → 摆动截短（即实机“抬腿被截断”）。仿真（现有舵机基准模型）前进/横移/斜走/转 0.20：无守卫 68/61/51/49%，有守卫 92/84/86/90%。cpp 链路此前一直无守卫，这是本轮最大收益。
+- 新舵机第二包 `~/Downloads/noload_merged2.bag`：只有 lf 单腿；`_replayed` 与 `/lf_pos` 逐值相同（就是旧舵机实机反馈）；`_actual`=新舵机加 0.15 s 前馈（与第一包一致），`_actual_ff0`=新舵机不加前馈（新增）。新舵机台架空载、旧舵机实机带载。对目标延迟：旧 78–86 ms，新无前馈 244–250 ms，新加前馈 86–88 ms；扣延迟误差旧 0.8–0.95°、新 1.7–2.3°；幅值比膝旧 0.91、新 0.83；速度 p99 两者都约 1.5–2.2 rad/s（新舵机不更快）。单腿模型拟合：旧 dly 24 ms kp 56 vmax 3.5 amax 400；新（无前馈）dly 96 ms kp 112 vmax 2.25 **amax 15 rad/s²**（加速度很软，疑似舵机内部加速度/速度曲线参数），拟合残差 2.7°（模型结构不完全吻合）。代入当前步态仿真（守卫开）：旧 94/87/89/93%，新 81/74/65/60%（前进/横移/斜走/转 0.20）。结论：按目前设置新舵机不值得换；先问厂家加速度/速度曲线寄存器能否关闭或调大，以及台架回放链路自身延迟，再测。分析脚本在会话 scratchpad `newservo2/`（未入库）。
+- 未推送：7524bf6..b5da40b。
+
+## 2026-12-10 Claude Code（Sol）：分析修正、agy 第二轮审查与复核、新舵机 bin 包（本地提交，未推送）
+- 0d3c511（Luna Sonnet/medium）：motion_diag_analyze 复合段偏航比、严格 json（NaN→null）、窗口 t0+1.5、目标接触口径 push_fb_tmask_pct（目标后移 L 帧，旧步态包 L=3）；sim_walk 规划支撑状态改在 update 前取（规划% 98→100），新增“前进+偏航”段。
+- agy 第二轮审查（scratchpad agy_code4/agy_code_review.md）独立复现守卫机理：无守卫 62/61/50% → 有守卫 91/88/89%，10 组恶劣工况 0 误报。
+- 33c1de4（Luna Sonnet/high）：RealControlNode 回正期间延迟非 home 的 BT 请求（否则回正第 1 帧清 fault 后 BT dock/walk 会打断回正）；setMode 改调 clearOverrideState（防切回 approach 首帧拒绝时重放旧行走姿态）；失步取消自主接近；**守卫 fault_error 默认 0.40→0.35** 且两节点校验 fault_error < envelope（相等时静止卡死永远触发不了延迟对齐判定，只能靠 ~1 s 卡死检测；现 9 帧）；反馈丢失清守卫历史；transfer 默认 dt；launch 暴露 walk_guard_fault_error/envelope；control_only max_yaw_rate 0.955（=0.20/0.2095，与 cpp 节点一致）；ring launch 注明无守卫。新测试 SetModeDropsStaleOverride、StaticStallTripsLagFaultQuickly（旧代码下均失败）。
+- agy 复核（agy_code5/agy_recheck.md）：上轮项全部落地，15 组恶劣工况最大正常 lag_err 0.290 < 0.35；发现 1 处新问题 → 0c8685f：finishBtModeIfTerminal 跳过未启动请求（与 bt 节点一致），e2e 场景 d 改为先不发遥控 walk，旧代码下复现 “walk stopped by remote” 失败、新代码通过。e2e 共 22 项全过。复核结论：无其它上机阻断项。
+- 遗留（非阻断）：launch 固定传 walk_transfer_duration 0.0333，controller_rate_hz < 30 时需同时显式传参；缺 KneeSagComp+守卫联合单测与 e2e BT HOLD/慢舵机场景。
+- 新舵机第三包 `~/Downloads/noload_des_bin_compare.bag`：`/lf_ref_des_bin`=des 按 0.135° 量化重采样（≈des，超前 ~16 ms，无前馈），`/lf_actual_des_bin`=新舵机实测。延迟旧 78–86 / 新 96–104 ms（第二包 250 ms 多为台架链路）；误差旧 0.80–0.95° / 新 0.92–1.16°；速度相当；拟合新舵机 dly 24 ms kp 56 vmax 1.75–2.8 **amax 24 rad/s²**（旧 ~400），残差 0.74°。用户指出峰值削平：确认属实，欠峰集中在尖峰（膝尖峰 1.02→1.64°、p90 1.71→2.84°），峰顶停留 33→67 ms；不是死区（平缓峰膝 0.09°）、不是角度限位、不是陈旧读数 → 加速度曲线太软。建议关掉/调大舵机加速度寄存器后重测。当前步态峰处加速度更平缓（中位 50→23 rad/s²）但速度需求 p99 3.7 rad/s；外推仿真 81–110% 不可信（模型无减速规划）。已导出当前步态参考 `~/Downloads/current_gait_ref_040swing.bag`（6 腿 /<leg>_des，格式同原包，30 Hz 59 s 17 段）与 `current_gait_ref_lf.csv`，供新舵机直接回放。
+- 未推送：7524bf6..0c8685f。
+
+## 2026-12-10 Claude Code（Sol）：README / 实机启动说明改为 cpp 唯一入口（本地提交）
+- README.md 新增“日常实机启动（C++ 链路，唯一实机入口）”：`./launch_real_cpp.sh`、按键表、行走参数表（守卫 / 失步阈值 / 摆动 / 交接 / 膝补偿 / 插补 / 速度）、失步处理、首测低速、motion_diag 与 e2e。其余 `run_real.launch` 示例改为 `./launch_real_cpp.sh`，`run_real.launch` 标为旧 Python 对照入口。
+- launch/README.md：实机示例全部改用 `./launch_real_cpp.sh`，加行走参数表；文件职责改为 run_real_cpp.launch 是日常入口，run_real.launch 旧对照，ring 入口无守卫；修正 enable_link_collision_check 在 cpp 入口默认 false。已用 `roslaunch --nodes` / `--dump-params` 验证示例参数可达控制节点。

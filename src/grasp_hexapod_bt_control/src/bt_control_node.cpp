@@ -789,10 +789,10 @@ std::optional<JointAngles> BtControlNode::updateControl(
       q_des = call->mode->step(ModeStepInput{q_cur, now, feedback_stamp});
       if (controller_->walk_guard_fault) {
         // 行走失步（卡腿/舵机掉线/严重滞后）：目标已冻结在反馈附近，停步并让本次调用失败。
-        ROS_ERROR("Walk tracking fault: joint error %.3f rad > %.3f rad for %d frames; holding",
-                  controller_->last_walk_tracking_error,
-                  controller_->walk_guard.fault_error,
-                  controller_->walk_guard.fault_frames);
+        ROS_ERROR("Walk tracking fault (lagged error > %.3f rad for %d frames, or a joint "
+                  "stalled); last lagged error %.3f rad; holding",
+                  controller_->walk_guard.fault_error, controller_->walk_guard.fault_frames,
+                  controller_->last_walk_tracking_error);
         holdMotion("joint tracking error");
         // 部分模式（视觉 approach、spin_search）的 onNodeHold 已自行 finish。
         if (call->mode->status().result == ModeResult::Running) {

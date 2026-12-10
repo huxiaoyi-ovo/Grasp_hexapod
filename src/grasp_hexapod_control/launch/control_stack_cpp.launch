@@ -32,6 +32,16 @@
 
   <arg name="max_linear_speed" default="0.20"/>
   <arg name="max_vertical_speed" default="0.02"/>
+  <!-- 行走跟踪守卫：false 恢复旧的"相对反馈"单帧限幅（关节约 1.2 rad/s 上限）。 -->
+  <arg name="walk_tracking_guard" default="true"/>
+  <!-- 支撑腿膝关节负载下垂前馈（默认关闭）：ref_deg=三足支撑中腿实测下垂角，gain=欠补偿比例。 -->
+  <arg name="walk_knee_sag_comp" default="false"/>
+  <arg name="walk_knee_sag_ref_deg" default="3.0"/>
+  <arg name="walk_knee_sag_gain" default="0.5"/>
+  <!-- 步态时序（实机 A/B，默认值即现行行为）。摆动相 0.40–0.50 s 可 A/B；
+       交接时长默认 1 帧（0.0333 s）。上机若横移/斜走落地有冲击，可先 walk_transfer_duration:=0.0667（2 帧）。 -->
+  <arg name="walk_phase_duration" default="0.40"/>
+  <arg name="walk_transfer_duration" default="0.0333"/>
   <arg name="max_pose_age" default="0.5"/>
   <arg name="max_pose_skew" default="0.2"/>
   <arg name="max_boundary_age" default="1.0"/>
@@ -115,6 +125,12 @@
     <param name="axis_body_scale" value="$(arg axis_body_scale)"/>
     <param name="max_linear_speed" value="$(arg max_linear_speed)"/>
     <param name="max_vertical_speed" value="$(arg max_vertical_speed)"/>
+    <param name="walk_tracking_guard" value="$(arg walk_tracking_guard)"/>
+    <param name="walk_knee_sag_comp" value="$(arg walk_knee_sag_comp)"/>
+    <param name="walk_knee_sag_ref_deg" value="$(arg walk_knee_sag_ref_deg)"/>
+    <param name="walk_knee_sag_gain" value="$(arg walk_knee_sag_gain)"/>
+    <param name="walk_phase_duration" value="$(arg walk_phase_duration)"/>
+    <param name="walk_transfer_duration" value="$(arg walk_transfer_duration)"/>
     <param name="navigation_linear_speed" value="$(arg max_linear_speed)"/>
     <param name="max_pose_age" value="$(arg max_pose_age)"/>
     <param name="max_pose_skew" value="$(arg max_pose_skew)"/>

@@ -77,7 +77,23 @@ class ApproachMode {
   // Read-only: true = stance; stale during transfer/stopped, callers treat those as all-stance.
   const std::array<bool, 6>& stanceMask() const { return gaits_; }
 
+  // 支撑腿膝关节负载下垂前馈（默认关闭）：按三足/六足静力学分配机身重量，
+  // 膝关节力矩按“三足支撑中腿 = ref_deg”标定成角度，欠补偿 gain 倍，反向叠加到发出的关节目标上。
+  struct KneeSagComp {
+    bool enabled = false;
+    double ref_deg = 3.0;        // 实测：A 组三足支撑、Q_STAND 下 rm 膝下垂
+    double gain = 0.5;           // 欠补偿比例
+    double max_rad = 0.06;       // 单腿补偿幅值上限
+    double max_step_rad = 0.03;  // 每帧变化上限
+  };
+  KneeSagComp knee_sag_comp;
+  const std::array<double, 6>& kneeSagOffset() const { return knee_sag_offset_; }
+
  private:
+  // 支撑腿集合内按静力学（最小范数载荷分配）求每条腿的膝关节力矩；非支撑腿为 0。
+  std::array<double, 6> kneeLoadTorque(const std::array<bool, 6>& support,
+                                       const FootPositions& feet_base,
+                                       const JointAngles& q) const;
   ApproachPlan failApproach(const std::string& reason);
   bool xiaolanDirectPathFeasible(const Vector2d& start_xy, const Vector2d& target_xy,
                                  const std::vector<Vector2d>& obstacle) const;
@@ -207,6 +223,9 @@ class ApproachMode {
   bool last_override_valid_ = false;
   // 本帧由本模式写入 joint_override 的腿。
   std::array<bool, 6> swing_override_emitted_{};
+  // 膝关节下垂前馈：当前每腿补偿量（rad）与标定用参考力矩（0 = 补偿永久关闭）。
+  std::array<double, 6> knee_sag_offset_{};
+  double knee_sag_ref_torque_ = 0.0;
 };
 
 }  // namespace grasp_hexapod_control_cpp

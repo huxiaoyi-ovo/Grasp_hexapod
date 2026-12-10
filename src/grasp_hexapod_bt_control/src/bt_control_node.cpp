@@ -364,6 +364,23 @@ BtControlNode::BtControlNode(ros::NodeHandle& nh, ros::NodeHandle& pnh)
              guard.stall_ratio);
   }
 
+  // 支撑腿膝关节负载下垂前馈（默认关闭，见 ApproachMode::KneeSagComp）。
+  {
+    auto& comp = controller_->approach_mode.knee_sag_comp;
+    comp.enabled = pnh.param("walk_knee_sag_comp", false);
+    comp.ref_deg = pnh.param("walk_knee_sag_ref_deg", comp.ref_deg);
+    comp.gain = pnh.param("walk_knee_sag_gain", comp.gain);
+    if (!(comp.ref_deg >= 0.0 && comp.ref_deg <= 6.0) ||
+        !(comp.gain >= 0.0 && comp.gain <= 1.0)) {
+      throw ConfigError("walk_knee_sag_* parameters out of range");
+    }
+    if (comp.enabled) {
+      ROS_INFO("Walk knee sag compensation ON: ref=%.2f deg gain=%.2f max=%.3f rad "
+               "step=%.3f rad/frame",
+               comp.ref_deg, comp.gain, comp.max_rad, comp.max_step_rad);
+    }
+  }
+
   // 话题名统一从 mode_topics.yaml 加载（~topics_config 可指定其他文件）。
   topics_config_ = ModeTopicConfig::load(
       pnh.param<std::string>(

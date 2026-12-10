@@ -65,6 +65,17 @@ void ApproachMode::initFromController() {
     swing_override_emitted_[leg] = false;
   }
   last_override_valid_ = false;
+
+  // 膝下垂前馈的参考力矩：A 组三足支撑、Q_STAND 下 rm 的膝关节力矩幅值。
+  knee_sag_offset_.fill(0.0);
+  knee_sag_ref_torque_ = 0.0;
+  std::array<bool, 6> support_a{};
+  for (int leg : kTripodAIndices) {
+    support_a[leg] = true;
+  }
+  const double reference =
+      std::abs(kneeLoadTorque(support_a, controller->foot_init_base, makeQStand())[5]);
+  knee_sag_ref_torque_ = reference < 1e-9 ? 0.0 : reference;
 }
 
 void ApproachMode::configureFixedApproach(
@@ -483,6 +494,54 @@ Vector3d ApproachMode::baseVectorToHip(int leg, const Vector3d& point_base,
   return basePointToHip(leg, point_base + vector_base) - basePointToHip(leg, point_base);
 }
 
+std::array<double, 6> ApproachMode::kneeLoadTorque(const std::array<bool, 6>& support,
+                                                   const FootPositions& feet_base,
+                                                   const JointAngles& q) const {
+  std::array<double, 6> torque{};
+  std::vector<int> legs;
+  for (int leg = 0; leg < kLegCount; ++leg) {
+    if (support[leg]) {
+      legs.push_back(leg);
+    }
+  }
+  if (legs.empty()) {
+    return torque;
+  }
+  // 载荷份额：A f = b 的最小范数解，A 行 = (1, x_i, y_i)，b = (1, 0, 0)。
+  const int count = static_cast<int>(legs.size());
+  Eigen::MatrixXd a(3, count);
+  for (int i = 0; i < count; ++i) {
+    a(0, i) = 1.0;
+    a(1, i) = feet_base[legs[i]].x();
+    a(2, i) = feet_base[legs[i]].y();
+  }
+  const Eigen::Vector3d b(1.0, 0.0, 0.0);
+  const Eigen::Matrix3d gram = a * a.transpose();
+  Eigen::VectorXd share = Eigen::VectorXd::Constant(count, 1.0 / count);
+  Eigen::FullPivLU<Eigen::Matrix3d> lu(gram);
+  if (lu.isInvertible()) {
+    share = a.transpose() * lu.solve(b);
+    double total = 0.0;
+    for (int i = 0; i < count; ++i) {
+      share[i] = std::max(0.0, share[i]);
+      total += share[i];
+    }
+    if (total > 0.0) {
+      share /= total;
+    } else {
+      share.setConstant(1.0 / count);
+    }
+  }
+  for (int i = 0; i < count; ++i) {
+    const int leg = legs[i];
+    const Vector3d force_base(0.0, 0.0, share[i]);
+    const Vector3d force_hip = baseVectorToHip(leg, feet_base[leg], force_base);
+    torque[leg] =
+        (controller_->kinematic.jacobianLeg(leg, q[leg]).transpose() * force_hip)[1];
+  }
+  return torque;
+}
+
 bool ApproachMode::legIk(int leg, const Vector3d& target_hip, const Vector3d& q_seed,
                          Vector3d* q) const {
   const GraspKinematic& kinematic = controller_->kinematic;
@@ -691,9 +750,38 @@ void ApproachMode::emitOverrides(bool committed, const std::array<bool, 6>& is_s
       last_override_valid_ = true;
     }
   }
+  JointAngles emitted{};
   for (int leg = 0; leg < kLegCount; ++leg) {
-    controller->joint_override[leg] =
-        last_override_valid_ ? last_override_q_[leg] : controller->q_des[leg];
+    emitted[leg] = last_override_valid_ ? last_override_q_[leg] : controller->q_des[leg];
+  }
+  // 膝下垂前馈：只叠加在发出的目标上，不写入 last_override_q_ 与规划状态。
+  std::array<double, 6> target{};
+  if (knee_sag_comp.enabled && knee_sag_ref_torque_ > 0.0) {
+    std::array<bool, 6> support{};
+    for (int leg = 0; leg < kLegCount; ++leg) {
+      support[leg] = !is_swing[leg];
+    }
+    const std::array<double, 6> torque =
+        kneeLoadTorque(support, controller->foot_desired_base, emitted);
+    const double ref_rad = knee_sag_comp.ref_deg * M_PI / 180.0;
+    for (int leg = 0; leg < kLegCount; ++leg) {
+      target[leg] = std::clamp(
+          -knee_sag_comp.gain * ref_rad * torque[leg] / knee_sag_ref_torque_,
+          -knee_sag_comp.max_rad, knee_sag_comp.max_rad);
+    }
+  }
+  for (int leg = 0; leg < kLegCount; ++leg) {
+    if (!last_override_valid_) {
+      // 退回上一帧 q_des 时它已含上一帧的补偿：原样发出、补偿状态不变，避免逐帧叠加。
+      controller->joint_override[leg] = emitted[leg];
+      swing_override_emitted_[leg] = true;
+      continue;
+    }
+    const double delta = std::clamp(target[leg] - knee_sag_offset_[leg],
+                                    -knee_sag_comp.max_step_rad, knee_sag_comp.max_step_rad);
+    knee_sag_offset_[leg] += delta;
+    controller->joint_override[leg] = emitted[leg];
+    (*controller->joint_override[leg])[1] += knee_sag_offset_[leg];
     swing_override_emitted_[leg] = true;
   }
 }
@@ -839,6 +927,7 @@ void ApproachMode::reset() {
   swing_start_velocity_xy_.fill(Eigen::Vector2d::Zero());
   swing_target_velocity_xy_.fill(Eigen::Vector2d::Zero());
   clearOverrideState();
+  knee_sag_offset_.fill(0.0);
   approach_plan = ApproachPlan();
   navigation_state_.reset();
 }

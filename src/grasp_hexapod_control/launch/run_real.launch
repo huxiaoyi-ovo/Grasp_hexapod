@@ -9,7 +9,7 @@
   <arg name="controller_rate_hz" default="30.0"/>
   <arg name="enable_link_collision_check" default="false"/>
   <arg name="servo_rate_hz" default="30.0"/>
-  <arg name="command_duration_ms" default="33"/>
+  <arg name="command_duration_ms" default="20"/>
   <arg name="servo_diagnostics" default="false"/>
   <!-- 电压读取开关：轮询电压占用串口总线，默认关闭。 -->
   <arg name="voltage_read" default="false"/>

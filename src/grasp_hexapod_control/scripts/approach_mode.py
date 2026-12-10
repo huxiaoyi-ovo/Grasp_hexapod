@@ -97,7 +97,7 @@ class ApproachMode:
 
         # 摆动腿走关节空间轨迹，步态周期放慢以保证关节速度不超过 3 rad/s。
         # 步距 = v*(T+2τ)：0.20 m/s 约 12.0 cm，落点由工作空间投影兜底。
-        self.phase_duration = 0.50
+        self.phase_duration = 0.40
         self.phase_time = 0.0
 
         # 共同支撑目标为1/30 s，并量化到最接近的整数控制帧：

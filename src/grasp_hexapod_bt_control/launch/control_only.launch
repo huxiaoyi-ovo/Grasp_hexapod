@@ -94,6 +94,7 @@
   <arg name="servo_diagnostics" default="true"/>
   <arg name="voltage_read" default="false"/>
   <arg name="gripper_id" default="99"/>
+  <arg name="command_duration_ms" default="20"/>
   <arg name="gripper_command_duration_ms" default="400"/>
 
   <node pkg="joy" type="joy_node" name="joy_node" output="screen">
@@ -180,6 +181,7 @@
     <arg name="servo_diagnostics" value="$(arg servo_diagnostics)"/>
     <arg name="voltage_read" value="$(arg voltage_read)"/>
     <arg name="gripper_id" value="$(arg gripper_id)"/>
+    <arg name="command_duration_ms" value="$(arg command_duration_ms)"/>
     <arg name="gripper_command_duration_ms" value="$(arg gripper_command_duration_ms)"/>
   </include>
 </launch>

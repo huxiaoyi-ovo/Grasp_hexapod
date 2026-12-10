@@ -1383,7 +1383,7 @@ def test_ordinary_walking_uses_40mm_joint_space_swing_and_lands_before_stop():
     controller = GraspController(1.0 / 30.0)
     mode = controller.approach_mode
     assert np.isclose(mode.step_height, 0.040)
-    assert np.isclose(mode.phase_duration, 0.50)
+    assert np.isclose(mode.phase_duration, 0.40)
     assert np.isclose(mode.max_foot_planar_speed, 0.20)
     assert np.isclose(mode.max_linear_acceleration, 0.25)
     assert np.isclose(mode.max_yaw_acceleration, 1.2)
@@ -1412,10 +1412,10 @@ def test_ordinary_walking_uses_40mm_joint_space_swing_and_lands_before_stop():
             float(np.min(JOINT_UPPER - q_cur)),
         )
         assert controller.last_update_collision_guard_hold_count == 0
-    # 关节空间步态（phase_duration 0.50 s、最高点净空 40 mm、抬腿受 3 rad/s 速度限幅、
+    # 关节空间步态（phase_duration 0.40 s、最高点净空 40 mm、抬腿受 3 rad/s 速度限幅、
     # 指令限幅 0.20 m/s，限加速度 0.25 m/s²）、默认 Q_STAND 行走站姿：
-    # 实测最大抬腿 40.23 mm、最大关节速度 3.785 rad/s、0 次单帧限幅、
-    # 关节余量最小 0.511 rad；作为回归报警，不是安全裕度。
+    # 实测最大抬腿 40.15 mm、最大关节速度 3.236 rad/s、0 次单帧限幅、
+    # 关节余量最小 0.564 rad；作为回归报警，不是安全裕度。
     assert 0.0395 <= maximum_lift <= 0.0425
     assert maximum_joint_speed <= 3.85
     assert velocity_clips == 0
@@ -1440,10 +1440,10 @@ def test_walking_command_switch_is_slew_limited_and_stance_follows_requested_com
     controller = GraspController(1.0 / 30.0)
     mode = controller.approach_mode
     q_cur = Q_STAND.copy()
-    # 关节空间步态单相 15 帧（0.50 s @30Hz）：在第一相内部（第 4 帧）切换指令。
+    # 关节空间步态单相 12 帧（0.40 s @30Hz）：在第一相内部（第 4 帧）切换指令。
     # 支撑腿每帧都按限加速度后的 requested_command 运动（不再锁存整相指令），
     # 落点在换相时按前瞻指令一次定下，相内不变。
-    # 实测：足端单帧步长 15.78 mm，关节速度 2.975 rad/s，关节余量最小 0.451 rad。
+    # 实测：足端单帧步长 15.76 mm，关节速度 2.945 rad/s，关节余量最小 0.517 rad。
     commands = (
         [np.array([0.20, 0.0, 0.0, 0.0])] * 4
         + [np.array([-0.20, 0.0, 0.0, 0.0])] * 12
@@ -1536,7 +1536,9 @@ def test_walking_command_switch_is_slew_limited_and_stance_follows_requested_com
 
 def test_84_frame_abrupt_command_witness_remains_continuous_and_safe():
     # 门槛钉住关节空间步态现状（行走站姿、0.20 m/s 上限、40°/32° 扇区实测
-    # 26.10 mm / 0 次 / 0.205 rad），作为回归报警，不是安全裕度。
+    # 0.50 s 摆动 26.10 mm / 0 次 / 0.205 rad；phase_duration 0.40 s 下实测
+    # 25.85 mm / 3 次单帧限幅（第 58–60 帧，偏航 1.2 之后的停步段）/ 0.312 rad、碰撞 0），
+    # 作为回归报警，不是安全裕度。
     controller = GraspController(1.0 / 30.0)
     q_cur = Q_STAND.copy()
     commands = (
@@ -1572,7 +1574,7 @@ def test_84_frame_abrupt_command_witness_remains_continuous_and_safe():
 
     assert len(commands) == 84
     assert maximum_target_step <= 0.027
-    assert velocity_clips == 0
+    assert velocity_clips <= 3
     assert minimum_joint_margin >= 0.18
     assert offline_link_collision_frames == 0
     assert not controller.approach_mode.gait_started
@@ -1709,7 +1711,8 @@ def test_touchdown_lookahead_is_pure_and_centres_the_stance_stroke():
     mode = controller.approach_mode
     dt = controller.dt
     swing = np.array([2, 3, 4])
-    stance_frames = mode.transfer_frames + 15 + mode.transfer_frames
+    swing_frames = int(round(mode.phase_duration / dt))
+    stance_frames = mode.transfer_frames + swing_frames + mode.transfer_frames
 
     steady = np.array([0.0, 0.14, 0.0, 0.0])
     mode.requested_command[:] = steady
@@ -1744,7 +1747,8 @@ def test_failed_swing_commit_repeats_last_joint_target(monkeypatch):
     controller = GraspController(1.0 / 30.0)
     mode = controller.approach_mode
     q_cur = Q_STAND.copy()
-    for _ in range(12):
+    # 推进到第一相末尾前 3 帧（原 15 帧相的第 12 帧），仍在摆动相内部。
+    for _ in range(int(round(mode.phase_duration / controller.dt)) - 3):
         q_cur = controller.update(q_cur, np.array([0.0, 0.10, 0.0, 0.0]))
     assert mode.gait_started and not mode.transfer_active
     assert all(override is not None for override in controller.joint_override)

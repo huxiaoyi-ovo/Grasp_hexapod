@@ -839,3 +839,14 @@
 - 注意：`./build_release.sh` 全量构建因 Orbbec SDK `extensions` 目录缺失而失败（与本改动无关），用 `--pkg grasp_hexapod_control` 构建通过。
 - 实机风险：交接只剩 33 ms，两板时差 15–30 ms 时共同支撑更短；四次鼓包离地、触地有加速度跳变（舵机低通会平滑）。上机先看横移和斜走是否有落地冲击或机身下沉。
 - 下一步（待用户）：第 2 步跟踪降速；第 3 步 command_duration_ms 透传；第 4 步膝下垂补偿。
+
+## 2026-12-10 Claude Code（Sol）：行走优化全部可改项落地（本地提交，未推送）
+- 用户：“所有能修改优化的，都先优化”。舵机包只读未动；提前量前馈用户确认无用，不做。
+- 27537f2：phase_duration 0.50→0.40 s（C++/Python，金标重导，仅 reset_then_walk 变）；command_duration_ms 默认 33→20（run_real_cpp/run_real/run_real_ring_cpp；control_only.launch 新增该 arg 并传给舵机 launch）；run_real_ring_cpp max_linear_speed 0.30→0.20。test_real_mode_routing.py：相位断言 0.40，84 帧急变指令见证测试 velocity_clips ≤ 3（0.40 s 下“前进+偏航 1.2”后停步段 3 帧单帧限幅，余量 0.312 rad、无碰撞），两处硬编码 15 帧改为由 phase_duration 推导。该文件基线 8 个既有失败（攀爬/launch）不变。注意：之前的验收没跑 test_real_mode_routing.py，以后步态改动必须跑。
+- a826b32：膝下垂前馈（默认关，control_only.launch `walk_knee_sag_comp:=true`，`walk_knee_sag_ref_deg` 3.0、`walk_knee_sag_gain` 0.5）。静力学最小范数分重量，膝力矩按“A 组三足 rm=ref_deg”标定，只叠加在发出的膝目标，限 0.06 rad、0.03 rad/帧；Q_STAND 下三足中腿 1.5°、角腿 1.28°、六足 0.68°。关闭逐位不变。补偿经 planSwing 的 IK 初值（q_des）对规划足端有 ~6e-12 m 影响（测试容差 1e-9）。last_override 无效时不再叠加（Sol 修）。gtest test_knee_sag_comp 6/6。
+- 下一提交：motion_diag_analyze.py 每个 move 段输出“推进 实测%/目标%”，与 bench 同口径（合成包验证实测列与 bench 差 ≤1 点；目标列用几何接触，横移/斜走比 bench 规划口径低 3–4 点，属口径差）。
+- 不做：跟踪降速（仿真无收益，1.5 rad/s 时反降 1–3 点）；降抬腿高度到 3 cm（更差）；放宽包络。
+- 仿真累计（现有舵机拟合模型，新口径推进%，前进/横移/斜走/转/后退）：限速 2.5：88/70/69/92/87 → 94.5/90/89/95/95；限速 1.5：66/47/45/70/66 → 84/80/72/72/84。
+- 守卫与膝补偿只在 control_only.launch（bt 节点）入口；launch_real_cpp.sh→run_real_cpp.launch 入口（run_real_cpp 节点）没有，步态改动两者都有。
+- 构建：全量 build_release.sh 因本机缺 Orbbec SDK extensions 失败，用 `--pkg grasp_hexapod_control` / `--pkg grasp_hexapod_bt_control`。导出金标用 /usr/bin/python3（conda python 缺 cv2）。
+- 上机检查：横移/斜走落地冲击与机身下沉（交接 1 帧）；急停转向顺畅性；20 ms 插补是否顿挫或异响（不行就 command_duration_ms:=33）；然后打开膝补偿对比中腿下垂；用新分析器的推进列对照仿真。

@@ -220,12 +220,14 @@ try:
             bt_out["resp"] = (resp.success, resp.message)
         except Exception as exc:  # noqa: BLE001
             bt_out["err"] = repr(exc)
-    remote_mode = "walk"
+    # 先不发遥控 walk：延迟中的（未启动）请求不得被终态判断提前收尾（回归锁定）。
     bt_thread = threading.Thread(target=call_walk, daemon=True)
     bt_thread.start()
     run(0.3)
-    check("d2 BT walk called mid-reset (reset not finished yet)",
-          log_text().count("Stand initialization complete") == n_init and bt_thread.is_alive())
+    check("d2 BT walk called mid-reset stays pending without remote walk",
+          log_text().count("Stand initialization complete") == n_init and bt_thread.is_alive(),
+          f"{bt_out}")
+    remote_mode = "walk"  # 回正仍在进行（2.5 s），开始保持遥控 walk
     ok = wait_log("Stand initialization complete", n_init + 1, 20)
     check("d3 reset completes despite BT walk request", ok)
     check("d3b BT walk still pending (service blocking), no new fault",

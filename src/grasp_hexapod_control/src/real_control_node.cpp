@@ -1589,7 +1589,8 @@ void RealControlNode::startBtRequest(BtRequest& request, const JointAngles& q_cu
 
 void RealControlNode::finishBtModeIfTerminal(
     const std::shared_ptr<BtRequest>& request) {
-  if (request == nullptr || request->final_result.has_value()) {
+  // 未启动的请求（例如回正期间被延迟）不参与终态判断，与 bt_control_node 的 call->started 守卫一致。
+  if (request == nullptr || !request->started || request->final_result.has_value()) {
     return;
   }
   const std::string mode = request->mode;

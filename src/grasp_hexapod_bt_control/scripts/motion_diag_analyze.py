@@ -15,6 +15,9 @@
 - 跟踪：目标→反馈的延迟、扣掉延迟后的误差、指令/实测关节角速度。
   延迟大但扣延迟后误差小 = 舵机响应慢；扣延迟后误差也大且实测速度上不去 = 舵机速度/力矩不够。
 - 负载对比：同一指令下空载与落地的差别，区分"舵机本身"与"负载导致"。
+- 推进：机身实际位移/指令位移（%）。足端用 GraspKinematic.forward_base 由关节角算出，几何接触（足端不高于
+  最低 3 足均值 + 1 mm）的腿按刚体最小二乘累加位移；"实测"用反馈角，"目标"用控制器目标角。
+  与 grasp_hexapod_control/bench/servo_loop 的推进比同口径，可与舵机在环仿真直接对照。
 - 机身：IMU 偏航角速度与指令比（落地时看打滑）、横滚/俯仰晃动。
 截断检测按录包时间对齐最新反馈，属于近似（个别帧可能错配到前后一帧）。
 """
@@ -412,6 +415,8 @@ def analyze_bag(path):
             jumps=sum(v["jumps"] for v in per.values()),
             droop_worst_deg=[droop[0], droop[1]["err_mean_deg"]] if s.get("kind") == "still" else None,
             imu=imu_segment(data, s["t0"], s["t1"], s.get("wz", 0.0)),
+            **dict(zip(("push_fb_pct", "push_des_pct"),
+                       kinematic_push(data, s) if s.get("kind") == "move" else (float("nan"), float("nan")))),
             joints=per))
 
     overall = OrderedDict()
@@ -457,6 +462,108 @@ def pool_joint(key, rows, lag=float("nan"), corr=float("nan")):
         vcmd_p95=pct(np.abs(vcmd), 95), vcmd_max=nanmax(np.abs(vcmd)),
         vfb_p95=pct(np.abs(vfb), 95), vfb_max=nanmax(np.abs(vfb)),
         jumps=sum(r["jumps"] for r in rs))
+
+
+# --------------------------------------------------------------------------
+# 推进比（与 grasp_hexapod_control/bench/servo_loop/analyze.py 同口径）
+# --------------------------------------------------------------------------
+_KIN = None
+
+
+def _get_kin():
+    """首次调用时导入 GraspKinematic；失败返回 None（推进比记 NaN，不拖垮整个分析）。"""
+    global _KIN
+    if _KIN is None:
+        cands = []
+        try:
+            import rospkg
+            cands.append(os.path.join(rospkg.RosPack().get_path("grasp_hexapod_control"), "scripts"))
+        except Exception:
+            pass
+        cands.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "grasp_hexapod_control", "scripts"))
+        _KIN = False
+        for c in cands:
+            if not os.path.isfile(os.path.join(c, "kinematics.py")):
+                continue
+            try:
+                sys.path.insert(0, c)
+                from kinematics import GraspKinematic
+                _KIN = GraspKinematic()
+                break
+            except Exception as e:  # noqa: BLE001
+                print(f"[推进比] 导入 kinematics 失败（{c}）：{e}", file=sys.stderr)
+        if _KIN is False:
+            print("[推进比] 找不到 grasp_hexapod_control/scripts/kinematics.py，推进比记 NaN", file=sys.stderr)
+    return _KIN or None
+
+
+# 与 grasp_hexapod_control/bench/servo_loop/analyze.py 保持一致
+def contact_masks(F, tol=0.001):
+    """几何接触：足端高度不超过最低 3 足均值 + tol 的腿算支撑（至少 3 条）。"""
+    m = np.zeros(F.shape[:2], bool)
+    for k in range(len(F)):
+        z = F[k, :, 2]
+        ref = np.sort(z)[:3].mean()
+        m[k] = z <= ref + tol
+        if m[k].sum() < 3:
+            m[k, np.argsort(z)[:3]] = True
+    return m
+
+
+# 与 grasp_hexapod_control/bench/servo_loop/analyze.py 保持一致
+def body_motion(F, masks):
+    tot = np.zeros(3)
+    for k in range(1, len(F)):
+        st = np.where(masks[k])[0]
+        rows, rhs = [], []
+        for i in st:
+            px, py = F[k, i, 0], F[k, i, 1]
+            dx, dy = F[k, i, :2] - F[k - 1, i, :2]
+            rows += [[-1, 0, py], [0, -1, -px]]
+            rhs += [dx, dy]
+        tot += np.linalg.lstsq(np.array(rows), np.array(rhs), rcond=None)[0]
+    return tot
+
+
+def kinematic_push(data, seg):
+    """move 段 [t0+1.0, t1-0.2] 内机身实际位移/指令位移（%），返回 (push_fb_pct, push_des_pct)。
+
+    base 系 x=右、y=前（bench 约定）。cmd_vel 到控制器：right=linear.y、forward=linear.x、yaw=angular.z
+    （mode_walk.cpp cmdVelCallback）。反馈角用 pos 硬件时间戳，目标角用 des 录包时间，线性插值到 30 Hz 网格。
+    """
+    nan = (float("nan"), float("nan"))
+    t0, t1 = seg["t0"] + 1.0, seg["t1"] - 0.2
+    if t1 - t0 < 1.0:
+        return nan
+    kin = _get_kin()
+    if kin is None:
+        return nan
+    g = np.arange(t0, t1, 1.0 / 30.0)
+    if len(g) < 3:
+        return nan
+    Qd = np.zeros((len(g), 6, 3))
+    Qp = np.zeros((len(g), 6, 3))
+    for li, l in enumerate(LEGS):
+        D, P = data["des"][l], data["pos"][l]
+        if len(D) < 2 or len(P) < 2:
+            return nan
+        for j in range(3):
+            Qd[:, li, j] = np.interp(g, D[:, 0], D[:, 2 + j])
+            Qp[:, li, j] = np.interp(g, P[:, 0], P[:, 2 + j])
+    right, fwd, yaw = seg.get("vy", 0.0), seg.get("vx", 0.0), seg.get("wz", 0.0)
+    dur = g[-1] - g[0]
+
+    def ratio(Q):
+        F = np.array([kin.forward_base(q) for q in Q])
+        d = body_motion(F, contact_masks(F))
+        if abs(yaw) > 1e-6 and abs(right) + abs(fwd) < 1e-6:
+            return float(100 * d[2] / (yaw * dur))
+        v = np.array([right, fwd])
+        if v @ v < 1e-12:
+            return float("nan")
+        return float(100 * (d[:2] @ v) / (v @ v) / dur)
+
+    return ratio(Qp), ratio(Qd)
 
 
 def clip_frame_frac(data, t0, t1):
@@ -646,8 +753,8 @@ def render_md(results, cmp_rows, cmp_notes, figs):
             vmin = min(r["voltage"].items(), key=lambda kv: kv[1]["min"])
             L.append(f"\n舵机电压最低：{vmin[0]} {vmin[1]['min']:.2f} V。")
         L += ["", "### 各段", "",
-              "| # | 段 | 指令 (前, 右, 偏航) | 限幅帧% | 限幅最多关节 | 扣延迟误差 p95° | 误差最大关节 | 指令/实测关节速度 p95 rad/s | 实测最快 rad/s | IMU |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+              "| # | 段 | 指令 (前, 右, 偏航) | 限幅帧% | 限幅最多关节 | 扣延迟误差 p95° | 误差最大关节 | 指令/实测关节速度 p95 rad/s | 实测最快 rad/s | 推进 实测% | 推进 目标% | IMU |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for s in r["segments"]:
             imu = s["imu"]
             imu_txt = "—"
@@ -656,7 +763,8 @@ def render_md(results, cmp_rows, cmp_notes, figs):
                           + f" 晃 {imu['roll_p2p']:.1f}/{imu['pitch_p2p']:.1f}°"
             L.append(f"| {s['i']} | {s['name']} | {s['vx']:+.2f}, {s['vy']:+.2f}, {s['wz']:+.2f} | {s['clip_any_frac'] * 100:.0f} | "
                      f"{s['worst_clip_joint'] if s['worst_clip_frac'] > 0 else '—'} | {fmt(s['worst_errlag_p95_deg'])} | {s['worst_err_joint']} | "
-                     f"{s['vcmd_p95_max']:.2f} / {s['vfb_p95_max']:.2f} | {s['vfb_max']:.2f} | {imu_txt} |")
+                     f"{s['vcmd_p95_max']:.2f} / {s['vfb_p95_max']:.2f} | {s['vfb_max']:.2f} | "
+                     f"{fmt(s['push_fb_pct'], '{:.0f}')} | {fmt(s['push_des_pct'], '{:.0f}')} | {imu_txt} |")
         L += ["", "### 各关节（整段行走）", "",
               "| 关节 | 延迟 ms | 相关 | 误差 RMS° | 扣延迟 RMS° | 扣延迟 p95° | 运动段限幅% | 限位% | 指令速度 p95/最大 | 实测速度 p95/最大 | 跳变 |",
               "|---|---|---|---|---|---|---|---|---|---|---|"]

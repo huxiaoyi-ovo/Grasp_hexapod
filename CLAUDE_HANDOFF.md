@@ -867,3 +867,7 @@
 - 遗留（非阻断）：launch 固定传 walk_transfer_duration 0.0333，controller_rate_hz < 30 时需同时显式传参；缺 KneeSagComp+守卫联合单测与 e2e BT HOLD/慢舵机场景。
 - 新舵机第三包 `~/Downloads/noload_des_bin_compare.bag`：`/lf_ref_des_bin`=des 按 0.135° 量化重采样（≈des，超前 ~16 ms，无前馈），`/lf_actual_des_bin`=新舵机实测。延迟旧 78–86 / 新 96–104 ms（第二包 250 ms 多为台架链路）；误差旧 0.80–0.95° / 新 0.92–1.16°；速度相当；拟合新舵机 dly 24 ms kp 56 vmax 1.75–2.8 **amax 24 rad/s²**（旧 ~400），残差 0.74°。用户指出峰值削平：确认属实，欠峰集中在尖峰（膝尖峰 1.02→1.64°、p90 1.71→2.84°），峰顶停留 33→67 ms；不是死区（平缓峰膝 0.09°）、不是角度限位、不是陈旧读数 → 加速度曲线太软。建议关掉/调大舵机加速度寄存器后重测。当前步态峰处加速度更平缓（中位 50→23 rad/s²）但速度需求 p99 3.7 rad/s；外推仿真 81–110% 不可信（模型无减速规划）。已导出当前步态参考 `~/Downloads/current_gait_ref_040swing.bag`（6 腿 /<leg>_des，格式同原包，30 Hz 59 s 17 段）与 `current_gait_ref_lf.csv`，供新舵机直接回放。
 - 未推送：7524bf6..0c8685f。
+
+## 2026-12-10 Claude Code（Sol）：README / 实机启动说明改为 cpp 唯一入口（本地提交）
+- README.md 新增“日常实机启动（C++ 链路，唯一实机入口）”：`./launch_real_cpp.sh`、按键表、行走参数表（守卫 / 失步阈值 / 摆动 / 交接 / 膝补偿 / 插补 / 速度）、失步处理、首测低速、motion_diag 与 e2e。其余 `run_real.launch` 示例改为 `./launch_real_cpp.sh`，`run_real.launch` 标为旧 Python 对照入口。
+- launch/README.md：实机示例全部改用 `./launch_real_cpp.sh`，加行走参数表；文件职责改为 run_real_cpp.launch 是日常入口，run_real.launch 旧对照，ring 入口无守卫；修正 enable_link_collision_check 在 cpp 入口默认 false。已用 `roslaunch --nodes` / `--dump-params` 验证示例参数可达控制节点。

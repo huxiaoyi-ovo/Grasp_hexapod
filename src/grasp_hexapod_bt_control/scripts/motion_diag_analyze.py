@@ -415,8 +415,7 @@ def analyze_bag(path):
             jumps=sum(v["jumps"] for v in per.values()),
             droop_worst_deg=[droop[0], droop[1]["err_mean_deg"]] if s.get("kind") == "still" else None,
             imu=imu_segment(data, s["t0"], s["t1"], s.get("wz", 0.0)),
-            **dict(zip(("push_fb_pct", "push_des_pct"),
-                       kinematic_push(data, s) if s.get("kind") == "move" else (float("nan"), float("nan")))),
+            **(kinematic_push(data, s) if s.get("kind") == "move" else {k: float("nan") for k in PUSH_KEYS}),
             joints=per))
 
     overall = OrderedDict()
@@ -525,45 +524,97 @@ def body_motion(F, masks):
     return tot
 
 
+PUSH_KEYS = ("push_fb_pct", "push_des_pct", "push_fb_yaw_pct", "push_des_yaw_pct", "push_fb_tmask_pct", "tmask_lag_frames")
+TMASK_MAX_LAG = 10
+
+
 def kinematic_push(data, seg):
-    """move 段 [t0+1.0, t1-0.2] 内机身实际位移/指令位移（%），返回 (push_fb_pct, push_des_pct)。
+    """move 段 [t0+1.5, t1-0.2] 内机身实际位移/指令位移（%），返回 dict（键见 PUSH_KEYS）。
 
     base 系 x=右、y=前（bench 约定）。cmd_vel 到控制器：right=linear.y、forward=linear.x、yaw=angular.z
     （mode_walk.cpp cmdVelCallback）。反馈角用 pos 硬件时间戳，目标角用 des 录包时间，线性插值到 30 Hz 网格。
+    - push_fb_pct / push_des_pct：有平移指令取平移比，纯偏航取偏航比；接触集合用各自足端的几何判定。
+    - push_*_yaw_pct：偏航比（yaw 变化 / (wz·时长)），无偏航指令为 NaN；组合运动时与平移比并列。
+    - push_fb_tmask_pct：机身运动用反馈足端，接触集合改用目标足端的几何判定（目标后移 L 帧对齐反馈，
+      带载膝下垂会让支撑足比规划高几毫米，反馈自身的几何判定会误判离地）。
+      L 按段在 0..10 帧里取全部关节 目标 vs 反馈 误差 RMS 最小者，写入 tmask_lag_frames。
     """
-    nan = (float("nan"), float("nan"))
-    t0, t1 = seg["t0"] + 1.0, seg["t1"] - 0.2
+    nan = float("nan")
+    out = {k: nan for k in PUSH_KEYS}
+    t0, t1 = seg["t0"] + 1.5, seg["t1"] - 0.2
     if t1 - t0 < 1.0:
-        return nan
+        return out
     kin = _get_kin()
     if kin is None:
-        return nan
-    g = np.arange(t0, t1, 1.0 / 30.0)
+        return out
+    dtg = 1.0 / 30.0
+    g = np.arange(t0, t1, dtg)
     if len(g) < 3:
-        return nan
-    Qd = np.zeros((len(g), 6, 3))
-    Qp = np.zeros((len(g), 6, 3))
-    for li, l in enumerate(LEGS):
-        D, P = data["des"][l], data["pos"][l]
-        if len(D) < 2 or len(P) < 2:
-            return nan
-        for j in range(3):
-            Qd[:, li, j] = np.interp(g, D[:, 0], D[:, 2 + j])
-            Qp[:, li, j] = np.interp(g, P[:, 0], P[:, 2 + j])
+        return out
+
+    def sample(tg):
+        Qd = np.zeros((len(tg), 6, 3))
+        Qp = np.zeros((len(tg), 6, 3))
+        for li, l in enumerate(LEGS):
+            D, P = data["des"][l], data["pos"][l]
+            for j in range(3):
+                Qd[:, li, j] = np.interp(tg, D[:, 0], D[:, 2 + j])
+                Qp[:, li, j] = np.interp(tg, P[:, 0], P[:, 2 + j])
+        return Qd, Qp
+
+    for l in LEGS:
+        if len(data["des"][l]) < 2 or len(data["pos"][l]) < 2:
+            return out
+    Qd, Qp = sample(g)
     right, fwd, yaw = seg.get("vy", 0.0), seg.get("vx", 0.0), seg.get("wz", 0.0)
     dur = g[-1] - g[0]
+    has_tr = abs(right) + abs(fwd) > 1e-6
+    has_yaw = abs(yaw) > 1e-6
 
-    def ratio(Q):
-        F = np.array([kin.forward_base(q) for q in Q])
-        d = body_motion(F, contact_masks(F))
-        if abs(yaw) > 1e-6 and abs(right) + abs(fwd) < 1e-6:
-            return float(100 * d[2] / (yaw * dur))
+    def feet(Q):
+        return np.array([kin.forward_base(q) for q in Q])
+
+    def ratios(F, m):
+        """(主列, 偏航比)：有平移取平移比，纯偏航取偏航比；偏航比仅在 wz≠0 时给出。"""
+        d = body_motion(F, m)
+        yr = float(100 * d[2] / (yaw * dur)) if has_yaw else nan
+        if not has_tr:
+            return yr, yr
         v = np.array([right, fwd])
-        if v @ v < 1e-12:
-            return float("nan")
-        return float(100 * (d[:2] @ v) / (v @ v) / dur)
+        return float(100 * (d[:2] @ v) / (v @ v) / dur), yr
 
-    return ratio(Qp), ratio(Qd)
+    Fp, Fd = feet(Qp), feet(Qd)
+    out["push_fb_pct"], out["push_fb_yaw_pct"] = ratios(Fp, contact_masks(Fp))
+    out["push_des_pct"], out["push_des_yaw_pct"] = ratios(Fd, contact_masks(Fd))
+    if not (has_tr or has_yaw):
+        out["push_fb_pct"] = out["push_des_pct"] = nan
+        return out
+
+    # 目标 vs 反馈：目标后移 L 帧（用 g - L·dt 处的目标）使误差 RMS 最小
+    best, lagf = np.inf, 0
+    for L in range(TMASK_MAX_LAG + 1):
+        Qd_l, _ = sample(g - L * dtg)
+        rms = float(np.sqrt(np.mean((Qd_l - Qp) ** 2)))
+        if rms < best:
+            best, lagf = rms, L
+    Qd_s, _ = sample(g - lagf * dtg)
+    Fd_s = feet(Qd_s)
+    out["push_fb_tmask_pct"] = ratios(Fp, contact_masks(Fd_s))[0]
+    out["tmask_lag_frames"] = int(lagf)
+    return out
+
+
+def scrub_nan(o):
+    """递归把 NaN/inf 转 None，numpy 标量/数组转原生类型，保证 json 严格合法。"""
+    if isinstance(o, dict):
+        return {k: scrub_nan(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [scrub_nan(v) for v in o]
+    if hasattr(o, "tolist") and not isinstance(o, (str, bytes)):
+        return scrub_nan(o.tolist())
+    if isinstance(o, float):
+        return o if np.isfinite(o) else None
+    return o
 
 
 def clip_frame_frac(data, t0, t1):
@@ -753,8 +804,8 @@ def render_md(results, cmp_rows, cmp_notes, figs):
             vmin = min(r["voltage"].items(), key=lambda kv: kv[1]["min"])
             L.append(f"\n舵机电压最低：{vmin[0]} {vmin[1]['min']:.2f} V。")
         L += ["", "### 各段", "",
-              "| # | 段 | 指令 (前, 右, 偏航) | 限幅帧% | 限幅最多关节 | 扣延迟误差 p95° | 误差最大关节 | 指令/实测关节速度 p95 rad/s | 实测最快 rad/s | 推进 实测% | 推进 目标% | IMU |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| # | 段 | 指令 (前, 右, 偏航) | 限幅帧% | 限幅最多关节 | 扣延迟误差 p95° | 误差最大关节 | 指令/实测关节速度 p95 rad/s | 实测最快 rad/s | 推进 实测% | 推进 目标% | 推进 目标接触% (L帧) | 偏航 实测% | 偏航 目标% | IMU |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for s in r["segments"]:
             imu = s["imu"]
             imu_txt = "—"
@@ -764,7 +815,10 @@ def render_md(results, cmp_rows, cmp_notes, figs):
             L.append(f"| {s['i']} | {s['name']} | {s['vx']:+.2f}, {s['vy']:+.2f}, {s['wz']:+.2f} | {s['clip_any_frac'] * 100:.0f} | "
                      f"{s['worst_clip_joint'] if s['worst_clip_frac'] > 0 else '—'} | {fmt(s['worst_errlag_p95_deg'])} | {s['worst_err_joint']} | "
                      f"{s['vcmd_p95_max']:.2f} / {s['vfb_p95_max']:.2f} | {s['vfb_max']:.2f} | "
-                     f"{fmt(s['push_fb_pct'], '{:.0f}')} | {fmt(s['push_des_pct'], '{:.0f}')} | {imu_txt} |")
+                     f"{fmt(s['push_fb_pct'], '{:.0f}')} | {fmt(s['push_des_pct'], '{:.0f}')} | "
+                     f"{fmt(s['push_fb_tmask_pct'], '{:.0f}')}"
+                     f"{'' if not np.isfinite(s['push_fb_tmask_pct']) else ' (' + str(s['tmask_lag_frames']) + ')'} | "
+                     f"{fmt(s['push_fb_yaw_pct'], '{:.0f}')} | {fmt(s['push_des_yaw_pct'], '{:.0f}')} | {imu_txt} |")
         L += ["", "### 各关节（整段行走）", "",
               "| 关节 | 延迟 ms | 相关 | 误差 RMS° | 扣延迟 RMS° | 扣延迟 p95° | 运动段限幅% | 限位% | 指令速度 p95/最大 | 实测速度 p95/最大 | 跳变 |",
               "|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -951,8 +1005,8 @@ def run(inputs, out=None, plots=True, quiet=False):
         for s in r["segments"]:
             s.pop("joints", None)
     with open(os.path.join(out, "summary.json"), "w") as f:
-        json.dump(dict(results=results, compare=cmp_rows, compare_notes=cmp_notes), f, ensure_ascii=False, indent=1,
-                  default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
+        json.dump(scrub_nan(dict(results=results, compare=cmp_rows, compare_notes=cmp_notes)), f, ensure_ascii=False, indent=1,
+                  allow_nan=False, default=str)
     return dict(out=out, results=results, compare_notes=cmp_notes, md=md)
 
 

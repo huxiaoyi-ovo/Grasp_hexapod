@@ -40,7 +40,8 @@ int main(int argc, char** argv) {
       {0.10, 0, 0, 5, "右移 0.10"}, {0, 0, 0, 2, "停"}, {0.20, 0, 0, 5, "右移 0.20"}, {0, 0, 0, 2, "停"},
       {0.1414, 0.1414, 0, 5, "右前 0.20"}, {0, 0, 0, 2, "停"},
       {0, 0, 0.48, 5, "偏航+ 0.48"}, {0, 0, 0, 2, "停"}, {0, 0, 0.95, 5, "偏航+ 0.95"}, {0, 0, 0, 2, "停"},
-      {0, -0.20, 0, 5, "后退 0.20"}, {0, 0, 0, 2, "停"}};
+      {0, -0.20, 0, 5, "后退 0.20"}, {0, 0, 0, 2, "停"},
+      {0, 0.10, 0.30, 5, "前进+偏航"}, {0, 0, 0, 2, "停"}};
   double T = 0; for (auto& s : plan) T += s.dur;
   const int N = int(T / H) + 1;
   // 舵机状态
@@ -116,13 +117,18 @@ int main(int argc, char** argv) {
       pending_ctl = k + long(std::lround(CTL_LAT / H));
       const Seg& sg = plan[si];
       const Eigen::Vector4d cmd(sg.right, sg.fwd, 0.0, sg.yaw);
+      // 规划支撑状态在 update 之前取：update 内部会在相位边界翻转 gaits_/transfer_active_，
+      // 翻转后的状态属于下一帧；本行 D 是用调用前状态规划出的目标。
+      const auto& am = ctl.approach_mode;
+      int st_row[6];
+      const int gs_row = int(am.gait_started), tr_row = int(am.transfer_active_);
+      for (int L = 0; L < 6; ++L) st_row[L] = int(!am.gait_started || am.transfer_active_ || am.stanceMask()[L]);
       g::JointAngles qd = ctl.update(fb, cmd);
       for (int q = 0; q < 18; ++q) des[q] = qd[q / 3][q % 3];  // 发布延迟内不影响（舵机节点按快照取）
       fprintf(f, "%.4f,%d,%.4f,%.4f,%.4f,%d,%d,%.4f", t, si, sg.right, sg.fwd, sg.yaw, ctl.last_update_velocity_limit_clip_count, ctl.last_update_envelope_clip_count, ctl.last_walk_tracking_error);
       // 规划支撑状态：未起步或交接中全部视为支撑（见 ApproachMode::stanceMask 注释）。
-      const auto& am = ctl.approach_mode;
-      fprintf(f, ",%d,%d", int(am.gait_started), int(am.transfer_active_));
-      for (int L = 0; L < 6; ++L) fprintf(f, ",%d", int(!am.gait_started || am.transfer_active_ || am.stanceMask()[L]));
+      fprintf(f, ",%d,%d", gs_row, tr_row);
+      for (int L = 0; L < 6; ++L) fprintf(f, ",%d", st_row[L]);
       for (int q = 0; q < 18; ++q) fprintf(f, ",%.5f", des[q]);
       for (int q = 0; q < 18; ++q) fprintf(f, ",%.5f", fb[q / 3][q % 3]);
       for (int q = 0; q < 18; ++q) fprintf(f, ",%.5f", p[q]);

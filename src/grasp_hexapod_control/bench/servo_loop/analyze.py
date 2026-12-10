@@ -21,7 +21,8 @@ from kinematics import GraspKinematic  # noqa: E402
 
 K = GraspKinematic()
 SEG_NAMES = ["静止", "前进 0.10", "停", "前进 0.20", "停", "右移 0.10", "停", "右移 0.20", "停",
-             "右前 0.20", "停", "偏航+ 0.48", "停", "偏航+ 0.95", "停", "后退 0.20", "停"]
+             "右前 0.20", "停", "偏航+ 0.48", "停", "偏航+ 0.95", "停", "后退 0.20", "停",
+             "前进+偏航", "停"]
 
 
 def load(fn):
@@ -102,16 +103,27 @@ def run(fn, show=True):
         right, fwd, yaw = a[idx[0], c['right']], a[idx[0], c['fwd']], a[idx[0], c['yaw']]
         dur = t[w[-1]] - t[w[0]]
 
+        has_tr = abs(right) + abs(fwd) > 1e-6
+        has_yaw = abs(yaw) > 1e-6
+
         def ratio(F, m):
+            """主列：有平移指令取平移比，纯偏航取偏航比（与旧口径一致）。"""
             d = body_motion(F, m)
-            if abs(yaw) > 1e-6 and abs(right) + abs(fwd) < 1e-6:
+            if not has_tr:
                 return 100 * d[2] / (yaw * dur)
             v = np.array([right, fwd])
             return 100 * (d[:2] @ v) / (v @ v) / dur
 
+        def yaw_ratio(F, m):
+            """偏航比：实际 yaw 变化 / (wz * 时长)；无偏航指令为 nan。"""
+            if not has_yaw:
+                return np.nan
+            return 100 * body_motion(F, m)[2] / (yaw * dur)
+
         Fp, Fd = feet(P[w]), feet(D[w])
         r = dict(
             push=ratio(Fp, contact_masks(Fp)),
+            push_yaw=yaw_ratio(Fp, contact_masks(Fp)),
             push_cmd=ratio(Fd, ST[w]) if has_st else np.nan,
             push_legacy=ratio(Fp, legacy_masks(Fp)),
             env=100 * np.mean(a[w, c['env']] > 0),
@@ -121,12 +133,13 @@ def run(fn, show=True):
             terr=np.degrees(np.percentile(a[w, c['terr']], 99)))
         res[name] = r
     if show:
-        print('%-10s %6s %6s %6s %6s %6s %7s %7s' % (
-            '段', '推进%', '规划%', '旧口径', '包络%', '抬腿mm', '规划下弓', '误差p99°'))
+        print('%-10s %6s %6s %6s %6s %6s %7s %7s %7s' % (
+            '段', '推进%', '规划%', '旧口径', '包络%', '抬腿mm', '规划下弓', '误差p99°', '偏航%'))
         for n, r in res.items():
-            print('%-10s %6.1f %6.1f %6.1f %6.0f %6.1f %7.2f %7.1f' % (
+            print('%-10s %6.1f %6.1f %6.1f %6.0f %6.1f %7.2f %7.1f %7s' % (
                 n, r['push'], r['push_cmd'], r['push_legacy'], r['env'], r['lift'],
-                r['dip_cmd'], r['terr']))
+                r['dip_cmd'], r['terr'],
+                '—' if np.isnan(r['push_yaw']) else '%.1f' % r['push_yaw']))
     return res
 
 

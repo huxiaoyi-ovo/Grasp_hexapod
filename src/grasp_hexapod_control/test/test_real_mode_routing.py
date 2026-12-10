@@ -1549,10 +1549,11 @@ def test_84_frame_abrupt_command_witness_remains_continuous_and_safe():
     )
     maximum_target_step = 0.0
     velocity_clips = 0
+    clip_frames = []
     minimum_joint_margin = np.inf
     offline_link_collision_frames = 0
 
-    for command in commands:
+    for frame_index, command in enumerate(commands):
         previous_target = controller.foot_desired_base.copy()
         q_cur = controller.update(q_cur, command)
         maximum_target_step = max(
@@ -1562,7 +1563,10 @@ def test_84_frame_abrupt_command_witness_remains_continuous_and_safe():
                 axis=1,
             ))),
         )
-        velocity_clips += controller.last_update_velocity_limit_clip_count
+        frame_clips = controller.last_update_velocity_limit_clip_count
+        velocity_clips += frame_clips
+        if frame_clips:
+            clip_frames.append(frame_index)
         minimum_joint_margin = min(
             minimum_joint_margin,
             float(np.min(q_cur - JOINT_LOWER)),
@@ -1575,6 +1579,9 @@ def test_84_frame_abrupt_command_witness_remains_continuous_and_safe():
     assert len(commands) == 84
     assert maximum_target_step <= 0.027
     assert velocity_clips <= 3
+    # 限幅只允许出现在末尾零指令（停步）段，序号从 0 起数：前 54 帧是行进指令。
+    assert len(clip_frames) <= 3
+    assert all(index >= 54 for index in clip_frames), clip_frames
     assert minimum_joint_margin >= 0.18
     assert offline_link_collision_frames == 0
     assert not controller.approach_mode.gait_started
@@ -1711,7 +1718,7 @@ def test_touchdown_lookahead_is_pure_and_centres_the_stance_stroke():
     mode = controller.approach_mode
     dt = controller.dt
     swing = np.array([2, 3, 4])
-    swing_frames = int(round(mode.phase_duration / dt))
+    swing_frames = int(np.ceil(mode.phase_duration / dt - 1e-9))
     stance_frames = mode.transfer_frames + swing_frames + mode.transfer_frames
 
     steady = np.array([0.0, 0.14, 0.0, 0.0])
@@ -1748,7 +1755,7 @@ def test_failed_swing_commit_repeats_last_joint_target(monkeypatch):
     mode = controller.approach_mode
     q_cur = Q_STAND.copy()
     # 推进到第一相末尾前 3 帧（原 15 帧相的第 12 帧），仍在摆动相内部。
-    for _ in range(int(round(mode.phase_duration / controller.dt)) - 3):
+    for _ in range(int(np.ceil(mode.phase_duration / controller.dt - 1e-9)) - 3):
         q_cur = controller.update(q_cur, np.array([0.0, 0.10, 0.0, 0.0]))
     assert mode.gait_started and not mode.transfer_active
     assert all(override is not None for override in controller.joint_override)

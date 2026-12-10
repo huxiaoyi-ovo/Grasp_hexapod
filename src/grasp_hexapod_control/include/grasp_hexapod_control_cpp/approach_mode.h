@@ -88,6 +88,11 @@ class ApproachMode {
   };
   KneeSagComp knee_sag_comp;
   const std::array<double, 6>& kneeSagOffset() const { return knee_sag_offset_; }
+  // 切换模式时清零补偿量（不动其它覆盖状态）。
+  void clearKneeSagOffset() { knee_sag_offset_.fill(0.0); }
+  // 步态时序：摆动相 [0.30, 0.60] s，共同支撑 [dt-0.1ms, 0.10] s（量化为整数控制帧）。
+  // 已起步或参数非法返回 false 且不改动；须在 initFromController 之后、起步之前调用。
+  bool setGaitTiming(double phase_duration, double transfer_duration);
 
  private:
   // 支撑腿集合内按静力学（最小范数载荷分配）求每条腿的膝关节力矩；非支撑腿为 0。
@@ -171,7 +176,9 @@ class ApproachMode {
   int stance_group_index_ = 0;
 
   // 摆动腿走关节空间轨迹，步态周期放慢以保证关节速度不超过 3 rad/s。
-  // 步距 = v*(T+2τ)：0.20 m/s 约 12.0 cm，落点由工作空间投影兜底。
+  // 支撑时长 = T+2τ = 0.40+2/30 ≈ 0.4667 s（0.40 s 摆动 + 1 帧交接）；
+  // 0.20 m/s 下支撑行程约 9.3 cm，落点由工作空间投影兜底。
+  // setGaitTiming 可在起步前改写 phase_duration_ 与交接帧数。
   double phase_duration_ = 0.40;
   double phase_time_ = 0.0;
 

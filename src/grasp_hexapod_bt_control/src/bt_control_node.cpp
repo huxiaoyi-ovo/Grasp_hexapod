@@ -381,6 +381,18 @@ BtControlNode::BtControlNode(ros::NodeHandle& nh, ros::NodeHandle& pnh)
     }
   }
 
+  // 步态时序（默认 0.40 s 摆动 + 1 帧交接，与 C++/Python 默认一致）；起步前设置。
+  {
+    const double phase_duration = pnh.param("walk_phase_duration", 0.40);
+    const double transfer_duration = pnh.param("walk_transfer_duration", 1.0 / 30.0);
+    if (!controller_->approach_mode.setGaitTiming(phase_duration, transfer_duration)) {
+      throw ConfigError("walk_phase_duration must be in [0.30, 0.60] and "
+                        "walk_transfer_duration in [controller dt, 0.10]");
+    }
+    ROS_INFO("Walk gait timing: swing=%.3f s transfer=%.4f s", phase_duration,
+             transfer_duration);
+  }
+
   // 话题名统一从 mode_topics.yaml 加载（~topics_config 可指定其他文件）。
   topics_config_ = ModeTopicConfig::load(
       pnh.param<std::string>(

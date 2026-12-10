@@ -78,6 +78,23 @@ void ApproachMode::initFromController() {
   knee_sag_ref_torque_ = reference < 1e-9 ? 0.0 : reference;
 }
 
+bool ApproachMode::setGaitTiming(double phase_duration, double transfer_duration) {
+  if (gait_started || controller_ == nullptr) {
+    return false;
+  }
+  const double dt = controller_->dt;
+  // 下限留 0.1 ms 容差：launch 默认 0.0333 s（四舍五入的 1/30 s）必须被接受为 1 帧。
+  if (!std::isfinite(phase_duration) || !std::isfinite(transfer_duration) ||
+      phase_duration < 0.30 || phase_duration > 0.60 ||
+      transfer_duration < dt - 1e-4 || transfer_duration > 0.10) {
+    return false;
+  }
+  phase_duration_ = phase_duration;
+  transfer_frames_ = std::max(1, static_cast<int>(std::lround(transfer_duration / dt)));
+  transfer_duration_ = transfer_frames_ * dt;
+  return true;
+}
+
 void ApproachMode::configureFixedApproach(
     const Matrix4d& xiaolan_from_base, const std::string& target_side,
     double boundary_margin, double linear_speed, double yaw_rate,
@@ -724,15 +741,18 @@ void ApproachMode::clearOverrideState() {
     last_override_q_[leg].setZero();
   }
   last_override_valid_ = false;
+  knee_sag_offset_.fill(0.0);
 }
 
 void ApproachMode::emitOverrides(bool committed, const std::array<bool, 6>& is_swing,
                                  const std::array<Vector3d, 6>& swing_targets) {
   GraspController* controller = controller_;
+  // all_converged 只在本帧 last_override_q_ 被更新时为真；补偿量只在这样的帧推进。
+  bool all_converged = false;
   if (committed) {
     const FootPositions feet_hip = controller->kinematic.baseToHip(controller->foot_desired_base);
     JointAngles targets{};
-    bool all_converged = true;
+    all_converged = true;
     for (int leg = 0; leg < kLegCount; ++leg) {
       if (is_swing[leg]) {
         targets[leg] = swing_targets[leg];
@@ -750,38 +770,35 @@ void ApproachMode::emitOverrides(bool committed, const std::array<bool, 6>& is_s
       last_override_valid_ = true;
     }
   }
-  JointAngles emitted{};
-  for (int leg = 0; leg < kLegCount; ++leg) {
-    emitted[leg] = last_override_valid_ ? last_override_q_[leg] : controller->q_des[leg];
-  }
   // 膝下垂前馈：只叠加在发出的目标上，不写入 last_override_q_ 与规划状态。
-  std::array<double, 6> target{};
-  if (knee_sag_comp.enabled && knee_sag_ref_torque_ > 0.0) {
+  // 被拒绝（commit/IK 失败）的帧重复发出上一帧目标，补偿量保持不变。
+  if (all_converged && knee_sag_comp.enabled && knee_sag_ref_torque_ > 0.0) {
     std::array<bool, 6> support{};
     for (int leg = 0; leg < kLegCount; ++leg) {
       support[leg] = !is_swing[leg];
     }
     const std::array<double, 6> torque =
-        kneeLoadTorque(support, controller->foot_desired_base, emitted);
+        kneeLoadTorque(support, controller->foot_desired_base, last_override_q_);
     const double ref_rad = knee_sag_comp.ref_deg * M_PI / 180.0;
     for (int leg = 0; leg < kLegCount; ++leg) {
-      target[leg] = std::clamp(
+      const double target = std::clamp(
           -knee_sag_comp.gain * ref_rad * torque[leg] / knee_sag_ref_torque_,
           -knee_sag_comp.max_rad, knee_sag_comp.max_rad);
+      const double delta = std::clamp(target - knee_sag_offset_[leg],
+                                      -knee_sag_comp.max_step_rad, knee_sag_comp.max_step_rad);
+      knee_sag_offset_[leg] += delta;
     }
   }
   for (int leg = 0; leg < kLegCount; ++leg) {
     if (!last_override_valid_) {
       // 退回上一帧 q_des 时它已含上一帧的补偿：原样发出、补偿状态不变，避免逐帧叠加。
-      controller->joint_override[leg] = emitted[leg];
-      swing_override_emitted_[leg] = true;
-      continue;
+      controller->joint_override[leg] = controller->q_des[leg];
+    } else {
+      controller->joint_override[leg] = last_override_q_[leg];
+      if (knee_sag_offset_[leg] != 0.0) {
+        (*controller->joint_override[leg])[1] += knee_sag_offset_[leg];
+      }
     }
-    const double delta = std::clamp(target[leg] - knee_sag_offset_[leg],
-                                    -knee_sag_comp.max_step_rad, knee_sag_comp.max_step_rad);
-    knee_sag_offset_[leg] += delta;
-    controller->joint_override[leg] = emitted[leg];
-    (*controller->joint_override[leg])[1] += knee_sag_offset_[leg];
     swing_override_emitted_[leg] = true;
   }
 }

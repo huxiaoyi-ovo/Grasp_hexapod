@@ -96,7 +96,9 @@ class ApproachMode:
         self.stance_group_index = 0
 
         # 摆动腿走关节空间轨迹，步态周期放慢以保证关节速度不超过 3 rad/s。
-        # 步距 = v*(T+2τ)：0.20 m/s 约 12.0 cm，落点由工作空间投影兜底。
+        # 支撑时长 = T+2τ = 0.40+2/30 ≈ 0.4667 s（0.40 s 摆动 + 1 帧交接）；
+        # 0.20 m/s 下支撑行程约 9.3 cm，落点由工作空间投影兜底。
+        # KneeSagComp 与 setGaitTiming 仅 C++ 实机侧提供，这里的默认值与 C++ 默认一致。
         self.phase_duration = 0.40
         self.phase_time = 0.0
 

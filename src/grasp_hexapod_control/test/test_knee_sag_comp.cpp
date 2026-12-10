@@ -236,3 +236,150 @@ TEST(KneeSagComp, ResetMidWalkDoesNotStackOffset) {
   EXPECT_LE(worst_knee, max_rad + 1e-6);
   EXPECT_LT(worst_other, 1e-6);
 }
+
+// setMode 清零补偿量：攀爬/对接切换不能把行走补偿带进别的模式，再切回时从零开始。
+TEST(KneeSagComp, SetModeClearsOffset) {
+  g::GraspController controller(kDt, false, false, t::goldenPaths());
+  configure(&controller, true, 0.5, 3.0);
+  g::JointAngles q = g::makeQStand();
+  controller.resetToStand(q);
+  std::vector<Frame> log;
+  run(&controller, &q, Eigen::Vector4d::Zero(), kWarmupFrames + 60, &log);
+  double peak = 0.0;
+  for (double value : controller.approach_mode.kneeSagOffset()) {
+    peak = std::max(peak, std::abs(value));
+  }
+  ASSERT_GT(peak, 1e-3);
+  controller.setMode(g::GraspController::kClimb);
+  for (double value : controller.approach_mode.kneeSagOffset()) EXPECT_EQ(value, 0.0);
+  controller.setMode(g::GraspController::kApproach);
+  for (double value : controller.approach_mode.kneeSagOffset()) EXPECT_EQ(value, 0.0);
+}
+
+// 提交被拒绝的帧（这里用已失败的导航守卫：pv 边界不足 3 点，commitCandidate 返回 false）
+// 重复发出上一帧目标，补偿量必须保持不变，而不是继续向新目标推进。
+TEST(KneeSagComp, RejectedFrameHoldsOffset) {
+  // 每个起点都测：任一帧起被拒绝，其后各帧补偿量与足端目标都不再变化。
+  for (int attempt = 0; attempt < 12; ++attempt) {
+    g::GraspController probe(kDt, false, false, t::goldenPaths());
+    configure(&probe, true, 0.5, 3.0);
+    g::JointAngles q_probe = g::makeQStand();
+    probe.resetToStand(q_probe);
+    std::vector<Frame> probe_log;
+    run(&probe, &q_probe, Eigen::Vector4d::Zero(), kWarmupFrames, &probe_log);
+    run(&probe, &q_probe, Eigen::Vector4d(0.0, 0.20, 0.0, 0.0), 10 + attempt * 3, &probe_log);
+    ASSERT_TRUE(probe.approach_mode.gait_started);
+    const std::array<double, 6> before = probe.approach_mode.kneeSagOffset();
+    const g::FootPositions feet_before = probe.foot_desired_base;
+    probe.approach_mode.approach_plan.active = true;
+    g::NavigationState navigation;
+    navigation.valid = true;
+    navigation.landing_confirmed = true;
+    std::vector<Frame> rejected;
+    for (int k = 0; k < 6; ++k) {
+      q_probe = probe.update(q_probe, Eigen::Vector4d(0.0, 0.20, 0.0, 0.0), &navigation);
+      Frame frame;
+      frame.offset = probe.approach_mode.kneeSagOffset();
+      frame.foot_desired_base = probe.foot_desired_base;
+      rejected.push_back(frame);
+    }
+    ASSERT_TRUE(probe.approach_mode.approach_plan.failed) << "attempt " << attempt;
+    for (const Frame& frame : rejected) {
+      EXPECT_TRUE(feetEqual(frame.foot_desired_base, feet_before)) << "attempt " << attempt;
+      for (int leg = 0; leg < g::kLegCount; ++leg) {
+        EXPECT_EQ(frame.offset[leg], before[leg]) << "attempt " << attempt << " leg " << leg;
+      }
+    }
+  }
+}
+
+// 步态时序 setter：统计起步后第一个完整周期内的摆动相帧数与交接帧数。
+namespace {
+
+struct TimingCount {
+  int swing_frames;
+  int transfer_frames;
+};
+
+TimingCount countFirstStep(g::GraspController* controller) {
+  g::JointAngles q = g::makeQStand();
+  controller->resetToStand(q);
+  std::vector<Frame> log;
+  run(controller, &q, Eigen::Vector4d::Zero(), kWarmupFrames, &log);
+  log.clear();
+  run(controller, &q, Eigen::Vector4d(0.0, 0.20, 0.0, 0.0), 80, &log);
+  // 起步后第一组摆动：数连续的“有腿摆动且非交接”帧，再数其后的交接帧。
+  int index = 0;
+  const auto swinging = [&](const Frame& f) {
+    if (!f.gait_started || f.transfer_active) return false;
+    for (int leg = 0; leg < g::kLegCount; ++leg) {
+      if (!f.stance[leg]) return true;
+    }
+    return false;
+  };
+  while (index < static_cast<int>(log.size()) && !swinging(log[index])) ++index;
+  TimingCount count{0, 0};
+  while (index < static_cast<int>(log.size()) && swinging(log[index])) {
+    ++count.swing_frames;
+    ++index;
+  }
+  // transfer_active 是本帧更新后的状态：摆动相最后一帧结束时置真（仍属摆动相），
+  // 其后每个交接帧结束时仍为真，直到最后一个交接帧才清除。
+  // 因此连续为真的帧数 T = 1（摆动末帧）+ (交接帧数 - 1) = 交接帧数。
+  while (index < static_cast<int>(log.size()) && log[index].transfer_active) {
+    ++count.transfer_frames;
+    ++index;
+  }
+  if (count.transfer_frames > 0) ++count.swing_frames;  // 摆动末帧
+  return count;
+}
+
+}  // namespace
+
+TEST(KneeSagComp, GaitTimingSetter) {
+  g::GraspController defaults(kDt, false, false, t::goldenPaths());
+  const TimingCount base = countFirstStep(&defaults);
+  EXPECT_EQ(base.swing_frames, 12);
+  EXPECT_EQ(base.transfer_frames, 1);
+
+  g::GraspController tuned(kDt, false, false, t::goldenPaths());
+  EXPECT_TRUE(tuned.approach_mode.setGaitTiming(0.50, 2.0 / 30.0));
+  const TimingCount slow = countFirstStep(&tuned);
+  EXPECT_EQ(slow.swing_frames, 15);
+  EXPECT_EQ(slow.transfer_frames, 2);
+
+  // launch 默认 0.0333（四舍五入的 1/30 s）等价于 1 帧。
+  g::GraspController rounded(kDt, false, false, t::goldenPaths());
+  EXPECT_TRUE(rounded.approach_mode.setGaitTiming(0.40, 0.0333));
+  const TimingCount rounded_count = countFirstStep(&rounded);
+  EXPECT_EQ(rounded_count.swing_frames, 12);
+  EXPECT_EQ(rounded_count.transfer_frames, 1);
+
+  // 默认值显式设置等价于不设置。
+  g::GraspController explicit_default(kDt, false, false, t::goldenPaths());
+  EXPECT_TRUE(explicit_default.approach_mode.setGaitTiming(0.40, 1.0 / 30.0));
+  const TimingCount same = countFirstStep(&explicit_default);
+  EXPECT_EQ(same.swing_frames, 12);
+  EXPECT_EQ(same.transfer_frames, 1);
+}
+
+TEST(KneeSagComp, GaitTimingSetterRejectsInvalid) {
+  g::GraspController controller(kDt, false, false, t::goldenPaths());
+  auto& mode = controller.approach_mode;
+  EXPECT_FALSE(mode.setGaitTiming(0.29, 1.0 / 30.0));
+  EXPECT_FALSE(mode.setGaitTiming(0.61, 1.0 / 30.0));
+  EXPECT_FALSE(mode.setGaitTiming(0.40, 0.0));
+  EXPECT_FALSE(mode.setGaitTiming(0.40, 0.11));
+  EXPECT_FALSE(mode.setGaitTiming(0.40, 0.0332 - 0.0001));
+  EXPECT_FALSE(mode.setGaitTiming(std::nan(""), 1.0 / 30.0));
+  EXPECT_FALSE(mode.setGaitTiming(0.40, std::nan("")));
+  // 非法调用不改动：仍是 12/1。
+  const TimingCount unchanged = countFirstStep(&controller);
+  EXPECT_EQ(unchanged.swing_frames, 12);
+  EXPECT_EQ(unchanged.transfer_frames, 1);
+  // 此时步态已起步：拒绝修改。
+  ASSERT_TRUE(mode.gait_started || mode.transfer_active_);
+  if (mode.gait_started) {
+    EXPECT_FALSE(mode.setGaitTiming(0.50, 2.0 / 30.0));
+  }
+}

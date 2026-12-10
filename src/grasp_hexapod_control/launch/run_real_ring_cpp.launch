@@ -18,7 +18,8 @@
   <arg name="right_port" default="/dev/ttyACM0"/>
   <!-- 舵机指令下发频率与单帧指令时长（毫秒）。 -->
   <arg name="servo_rate_hz" default="30.0"/>
-  <arg name="command_duration_ms" default="20"/>
+  <!-- 舵机 MOVE_TIME 插补（ms），全局影响行走/攀爬/对接；20 ms 仅作行走实机 A/B（command_duration_ms:=20），未验证前不改默认 -->
+  <arg name="command_duration_ms" default="33"/>
   <!-- 舵机诊断信息开关。 -->
   <arg name="servo_diagnostics" default="false"/>
   <!-- 电压读取开关：轮询电压占用串口总线，默认关闭。 -->

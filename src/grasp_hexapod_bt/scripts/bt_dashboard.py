@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""行为树 Web 实时看板 v2：完整树可视化 + 模式控制 + 模拟注入 + LoRa 地面站仿真。
+"""行为树 Web 实时看板 v3：完整树可视化 + 模式控制 + 模拟注入 + LoRa 地面站仿真
++ 相机 MJPEG 推流（压缩直通 / 转码 / Tag 框图）。
 
 单进程 ThreadingHTTPServer（默认 0.0.0.0:8080，参数 ~port/~host），页面
 自包含（无 rosbridge / 无外部 CDN，离线可用），1s 轮询 /state.json，载荷
@@ -13,8 +14,8 @@
                 测试链全节点结构，失败回退内嵌 JSON 副本；颜色 SUCCESS 绿 /
                 FAILURE 红 / RUNNING 蓝呼吸灯 / 当前节点青色描边 / INVALID
                 灰暗，活跃路径高亮）。
-                右侧双列控制栏：
-                  控制列：模式控制（直接调 /grasp_hexapod/switch_mode 8 模式
+                右侧单列控制栏：
+                  控制列：模式控制（直接调 /grasp_hexapod/switch_mode 7 模式
                     + /grasp_hexapod/gripper_act，抢占式仲裁，行为树/遥控
                     模式下均可手动切换）；模拟模式服务（可选托管
                     switch_mode：**不立刻完成**——每次调用固定等待 N 秒
@@ -36,6 +37,9 @@
                     机器人状态（bt_state 阶段/任务 + STA 回传历史）。
     虚拟手柄    原始帧发布 /joy（sensor_msgs/Joy，与实体手柄同话题同格式，
                 axes[8]/buttons[11]），语义转换仍在 remote_control*。
+    相机        彩色 / Tag 标注图来源切换；原画 / 标准 / 流畅画质；
+                2/5/8/15 fps；优先 compressed 直通，静默或无发布者回退 raw。
+                页面支持 #bt/#joy 及 #tree/#modes/#lora/#sim 深链。
 
 页首常驻：资源监测 chips——整机 CPU/内存/温度/磁盘 + 看板进程自身
 CPU/RSS，1s 采样纯读 /proc 与 /sys（无 psutil 依赖，离线可用），悬浮
@@ -46,18 +50,20 @@ CPU/RSS，1s 采样纯读 /proc 与 /sys（无 psutil 依赖，离线可用）�
     GET  /            页面（主控台）
     GET  /remote      同一页面，滚动定位到远端链路面板
     GET  /state.json  全量快照 JSON（bt/sim/mode/lora/remote + server_now）
-    GET  /sys.json    资源快照 JSON（整机 CPU/内存/温度/磁盘 + 看板进程占用）
+    GET  /sys.json    资源 + camera 实时状态（来源/画质/帧率/实测 fps/带宽）
     GET  /joy.json    手柄链路状态
     POST /mode        {"mode":"climb"}            -> switch_mode 服务
     POST /gripper     {"action":"open"}           -> gripper_act 服务
     POST /sim         {"toggle":"sensors"} | {"once":"landed"|...}
     POST /lora_tx     {"op":"DEPLOY"}             -> 经当前链路发 LoRa 命令
     POST /lora_cfg    {"mode":"pty"|"topic"|"off"} | {"spawn":true|false}
+    POST /camera_cfg  {"source":"tag"} | {"fps":8} | {"quality":"std"}
     POST /joy         {"axes":[...],"buttons":[...]} 即时发布 /joy
 
 用法：
     rosrun grasp_hexapod_bt bt_dashboard.py                      # 默认 8080，PTY 自动开
     rosrun grasp_hexapod_bt bt_dashboard.py _port:=9000 _lora_mode:=topic
+    rosrun grasp_hexapod_bt bt_dashboard.py _camera_quality:=raw _tag_image_topic:=/xiaolan/tag_detections_image
     python3 bt_dashboard.py --selftest                           # 离线自检（不依赖 ROS）
 
 性能设计：/state.json 按版本号缓存（任何子状态变化才重新序列化），HTTP
@@ -1364,264 +1370,380 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Hexapod 行为树 · 实时看板</title>
 <style>
-  :root { color-scheme: light; }
-  * { box-sizing: border-box; }
-  body { margin:0; background:#f1f5f9; color:#1e293b;
-         font: 14px/1.5 "SF Mono", Consolas, "Noto Sans Mono CJK SC", monospace; }
-  header { padding:10px 16px; background:#ffffff; border-bottom:2px solid #e2e8f0;
-           display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
-  header .title { font-weight:700; font-size:16px; margin-right:auto; }
-  .chip { padding:3px 10px; border-radius:12px; font-size:13px; font-weight:700;
-          border:1px solid transparent; white-space:nowrap; }
-  .chip small { font-weight:400; opacity:.85; }
-  .st { display:inline-block; width:9px; height:9px; border-radius:50%;
-        margin-right:5px; vertical-align:middle; }
-  #staleBar { display:none; background:#ffedd5; color:#9a3412; padding:4px 16px; font-size:12px; }
+  :root {
+    color-scheme: light;
+    --bg:#f3f6fa; --surface:#ffffff; --surface-soft:#f8fafc;
+    --ink:#172033; --muted:#5f6f82; --line:#dfe6ee;
+    --primary:#1d4ed8; --primary-soft:#eff6ff;
+    --running:#2563eb; --success:#16a34a; --warning:#d97706; --danger:#dc2626;
+    --current:#0891b2; --radius-lg:16px; --radius-md:12px; --radius-sm:8px;
+    --shadow:0 8px 24px rgba(15,23,42,.06);
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC",
+           "WenQuanYi Micro Hei","Microsoft YaHei",sans-serif;
+    --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:14px/1.55 var(--font); }
+  button,input { font:inherit; }
+  :where(button,input,summary,[tabindex]):focus-visible {
+    outline:3px solid rgba(37,99,235,.32); outline-offset:2px;
+  }
+  header { position:sticky; top:0; z-index:20; padding:12px 22px;
+           background:rgba(255,255,255,.96); border-bottom:1px solid var(--line);
+           display:flex; flex-wrap:wrap; gap:8px; align-items:center;
+           backdrop-filter:blur(12px); }
+  header .title { margin-right:auto; font-size:17px; font-weight:800; letter-spacing:.2px; }
+  header .title::before { content:""; display:inline-block; width:10px; height:10px;
+                          margin-right:9px; border-radius:3px; background:var(--primary);
+                          box-shadow:0 0 0 4px var(--primary-soft); vertical-align:1px; }
+  .chip { display:inline-flex; align-items:center; padding:4px 10px; border-radius:999px;
+          background:var(--surface-soft); border:1px solid var(--line);
+          font-size:12px; font-weight:650; white-space:nowrap; }
+  .chip small { font-weight:500; color:var(--muted); }
+  .simBadge { display:none; background:#fff7ed; border-color:#fed7aa; color:#9a3412; }
+  .simBadge.on { display:inline-flex; }
+  .st { display:inline-block; width:8px; height:8px; border-radius:50%;
+        margin-right:6px; vertical-align:middle; flex:none; }
+  .legend .cur-sw { width:11px; height:11px; border-radius:4px;
+                    background:#ecfeff; border:2px solid #0891b2; }
+  #staleBar { display:none; padding:8px 22px; background:#fff7ed; color:#9a3412;
+              border-bottom:1px solid #fed7aa; font-size:13px; }
 
-  #tabs { display:flex; background:#ffffff; border-bottom:1px solid #e2e8f0;
-          overflow-x:auto; }
-  #tabs button { padding:10px 18px; background:transparent; color:#94a3b8;
-                 border:none; border-right:1px solid #ffffff;
-                 border-bottom:2px solid transparent; white-space:nowrap;
-                 font:inherit; font-size:14px; font-weight:700; cursor:pointer; }
-  #tabs button.act { color:#c2410c; background:#fff7ed; border-bottom-color:#f97316; }
-  .view { padding:14px 16px 60px; }
+  #tabs { display:flex; gap:6px; padding:8px 22px; background:var(--surface);
+          border-bottom:1px solid var(--line); overflow-x:auto; }
+  #tabs button { padding:8px 16px; border:1px solid transparent; border-radius:10px;
+                 background:transparent; color:var(--muted); font-weight:700;
+                 cursor:pointer; white-space:nowrap; }
+  #tabs button:hover { background:var(--surface-soft); color:var(--ink); }
+  #tabs button.act { background:var(--primary-soft); border-color:#bfdbfe; color:var(--primary); }
+  .view { width:100%; max-width:1800px; margin:0 auto; padding:18px 22px 64px; }
 
   /* ---- 行为树页 ---- */
-  #viewBt .legend { display:flex; gap:14px; flex-wrap:wrap; padding:6px 12px;
-        background:#ffffff; border:1px solid #e2e8f0; border-radius:8px;
-        font-size:12px; color:#94a3b8; margin-bottom:10px; }
-  #phaseBox { padding:10px 14px; background:#ffffff; border:1px solid #e2e8f0;
-              border-radius:8px; margin-bottom:10px; }
-  #phaseBox .label { color:#94a3b8; font-size:12px; }
-  #phaseName { font-size:18px; font-weight:700; margin:2px 0; }
-  #phaseFb { color:#475569; font-size:13px; min-height:18px; }
-  #treeSel { display:flex; gap:8px; margin:0 0 8px; align-items:center; }
-  #treeSel span { color:#94a3b8; font-size:12px; }
-  #treeSel button { padding:3px 12px; border-radius:6px; cursor:pointer;
-        background:#ffffff; color:#1e293b; border:1px solid #e2e8f0; font:inherit; font-size:12px; }
-  #treeSel button.act { background:#ea580c; border-color:#c2410c; color:#ffffff; }
-  #waiting { display:none; padding:24px; text-align:center; color:#94a3b8;
-             font-size:14px; border:1px dashed #e2e8f0; border-radius:8px; margin-bottom:8px; }
-  #treeWrap { padding:4px 2px; overflow:auto; }
-  ul.tree, ul.tree ul { list-style:none; margin:0; padding:0 0 0 20px; position:relative; }
+  #viewBt .legend { display:flex; gap:8px 18px; flex-wrap:wrap; margin:0 0 12px;
+                    color:var(--muted); font-size:12px; }
+  #viewBt .legend > span { display:inline-flex; align-items:center; }
+  .treeCard { padding:18px; }
+  #phaseBox { padding:16px 18px; margin-bottom:14px; border:1px solid #dbeafe;
+              border-radius:var(--radius-md);
+              background:linear-gradient(135deg,#eff6ff,#ffffff 72%); }
+  #phaseBox .label { color:var(--primary); font-size:12px; font-weight:750;
+                     letter-spacing:.08em; text-transform:uppercase; }
+  #phaseName { margin:3px 0 2px; font-size:24px; line-height:1.25; font-weight:800;
+               letter-spacing:-.4px; overflow-wrap:anywhere; }
+  #phaseFb { min-height:20px; color:var(--muted); font-size:13px; }
+  #treeSel { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 10px; align-items:center; }
+  #treeSel > span { color:var(--muted); font-size:12px; font-weight:650; }
+  #treeSel button { padding:5px 12px; border-radius:999px; cursor:pointer;
+                    background:var(--surface); color:var(--muted);
+                    border:1px solid var(--line); font-size:12px; font-weight:650; }
+  #treeSel button:hover { border-color:#93c5fd; color:var(--primary); }
+  #treeSel button.act { background:var(--primary); border-color:var(--primary); color:#ffffff; }
+  #waiting { display:none; padding:22px; margin-bottom:10px; text-align:center;
+             color:var(--muted); border:1px dashed #cbd5e1; border-radius:var(--radius-md);
+             background:var(--surface-soft); }
+  #treeWrap { padding:4px 2px 2px; overflow:auto; }
+  ul.tree, ul.tree ul { list-style:none; margin:0; padding:0 0 0 22px; position:relative; }
   ul.tree { padding-left:4px; }
-  ul.tree li { position:relative; padding:3px 0 3px 16px; }
+  ul.tree li { position:relative; padding:3px 0 3px 17px; }
   ul.tree li::before { content:""; position:absolute; left:0; top:0; bottom:0;
-                       width:1px; background:#e2e8f0; }
-  ul.tree li:after  { content:""; position:absolute; left:0; top:16px;
-                      width:12px; height:1px; background:#e2e8f0; }
-  ul.tree li:last-child::before { bottom:auto; height:16px; }
-  .node { display:inline-block; max-width:660px; padding:4px 10px 5px 8px;
-          border-radius:6px; border:1px solid #e2e8f0; border-left:3px solid #64748b;
-          background:#ffffff; }
-  .node .nm { font-weight:600; }
-  .node .fb { color:#94a3b8; font-size:12px; margin-top:1px; white-space:normal; }
+                       width:1px; background:var(--line); }
+  ul.tree li::after { content:""; position:absolute; left:0; top:18px;
+                      width:13px; height:1px; background:var(--line); }
+  ul.tree li:last-child::before { bottom:auto; height:18px; }
+  .node { display:inline-block; max-width:760px; padding:7px 11px 8px 9px;
+          border-radius:10px; border:1px solid var(--line); border-left:3px solid #94a3b8;
+          background:var(--surface); box-shadow:0 1px 2px rgba(15,23,42,.03); }
+  .node .nm { font-weight:700; }
+  .node .fb { margin-top:2px; color:var(--muted); font-size:12px; white-space:normal; }
   .node .dot { display:inline-block; width:9px; height:9px; border-radius:50%;
-               margin-right:6px; vertical-align:middle; }
-  .node .dot.pulse { animation: pulse 1.6s ease-in-out infinite; }
+               margin-right:7px; vertical-align:middle; }
+  .node .dot.pulse { animation:pulse 1.6s ease-in-out infinite; }
   @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:.35; } }
-  @media (prefers-reduced-motion: reduce) { .node .dot.pulse { animation:none; } }
-  .node.r-running { border-left-color:#f97316; background:rgba(249,115,22,.12);
-                    border-color:#fdba74; }
-  .node.r-success { border-left-color:#22c55e; background:rgba(34,197,94,.10); }
-  .node.r-failure { border-left-color:#ef4444; background:rgba(239,68,68,.12); }
-  .node.r-invalid { border-left-color:#475569; opacity:.5; }
-  .node.onpath { border-color:#fdba74; }
-  .node.dimmed { opacity:.42; }
-  .node.cur { border-color:#2563eb; border-left-color:#2563eb;
-              box-shadow:0 0 0 2px rgba(37,99,235,.40);
-              background:rgba(37,99,235,.08); opacity:1; }
-  .node .curtag { display:none; margin-left:8px; padding:0 6px; border-radius:8px;
-                  font-size:11px; background:#1d4ed8; color:#dbeafe; }
-  .node.cur .curtag { display:inline-block; }
-  .branch-mark { color:#64748b; font-size:11px; margin-right:3px; }
-
-  /* ---- 主控台布局：树为主区 + 右侧悬浮岛式控制面板（控制列 / 远端列） ---- */
-  .mainLayout { display:flex; gap:14px; align-items:flex-start; }
-  #treeCol { flex:1 1 auto; min-width:0; }
-  /* 悬浮岛：四边 16px 外边距、圆角 20、单层低透明度柔和投影；
-     随页面滚动吸附在视口上方 16px（窄屏单列布局自动取消吸附） */
-  #sideCol { flex:0 0 768px; display:flex; gap:14px; align-items:flex-start;
-             max-height:calc(100vh - 280px); overflow-y:auto;
-             margin:16px; padding:6px 18px;
-             background:linear-gradient(180deg,#ffffff,#f8fafc);
-             border:1px solid #1e293b;
-             border-radius:20px;
-             box-shadow:0 8px 24px rgba(15,23,42,.12);
-             position:sticky; top:16px;
-             scrollbar-width:thin; scrollbar-color:#cbd5e1 transparent; }
-  #sideCol::-webkit-scrollbar { width:8px; }
-  #sideCol::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:4px; }
-  .sideInner { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:12px; }
-  /* 岛内分区：卡片去底色描边，改用分隔线，保持“一整块浮动面板”的观感 */
-  #sideCol .card { margin-bottom:0; background:transparent; border:none;
-                   border-radius:0; padding:6px 0 12px;
-                   border-bottom:1px solid #1e293b; }
-  #sideCol .sideInner .card:last-child { border-bottom:none; }
-  #sideCol .card h3 { margin-bottom:6px; }
-  #sideA .modeGrid { grid-template-columns:repeat(2, 1fr); }
-  @media (max-width:1420px) { #sideCol { flex-basis:660px; } }
-  @media (max-width:1200px) {
-    .mainLayout { flex-direction:column; }
-    #sideCol { flex:none; width:100%; max-height:none; position:static; }
+  @media (prefers-reduced-motion:reduce) {
+    .node .dot.pulse, button.cmd.ready { animation:none; }
   }
-  @media (max-width:760px) { #sideCol { flex-direction:column; } }
+  .node.r-running { border-color:#bfdbfe; border-left-color:var(--running);
+                    background:#eff6ff; }
+  .node.r-success { border-color:#bbf7d0; border-left-color:var(--success);
+                    background:#f0fdf4; }
+  .node.r-failure { border-color:#fecaca; border-left-color:var(--danger);
+                    background:#fef2f2; }
+  .node.r-invalid { border-left-color:#94a3b8; background:var(--surface-soft); opacity:.62; }
+  .node.onpath { box-shadow:0 0 0 1px rgba(37,99,235,.12); }
+  .node.dimmed { opacity:.42; }
+  .node.cur { border-color:var(--current); border-left-color:var(--current);
+              box-shadow:0 0 0 3px rgba(8,145,178,.16); background:#ecfeff; opacity:1; }
+  .node .curtag { display:none; margin-left:8px; padding:1px 7px; border-radius:999px;
+                  font-size:11px; font-weight:700; background:var(--current); color:#ffffff; }
+  .node.cur .curtag { display:inline-block; }
+  .branch-mark { margin-right:4px; color:var(--muted); font-size:11px; }
+
+  /* ---- 主控台布局：行为树主区 + 右侧单列控制栏 ---- */
+  .mainLayout { display:grid; grid-template-columns:minmax(0,1fr) minmax(340px,380px);
+                gap:18px; align-items:start; }
+  #treeCol { min-width:0; }
+  #sideCol { display:flex; flex-direction:column; gap:14px; min-width:0; }
+  .sideInner { display:flex; flex-direction:column; gap:14px; min-width:0; }
+  #sideA .modeGrid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #sideA .modeGrid button.mode:last-child:nth-child(odd) { grid-column:1 / -1; }
 
   /* ---- 通用按钮/卡片 ---- */
-  .card { background:#ffffff; border:1px solid #e2e8f0; border-radius:10px;
-          padding:12px 14px; margin-bottom:14px; }
-  .card h3 { margin:0 0 10px; font-size:14px; color:#1e293b; }
-  .card h3 small { color:#94a3b8; font-weight:400; font-size:12px; }
-  button.b { padding:6px 14px; border-radius:8px; cursor:pointer;
-        background:#ffffff; color:#1e293b; border:1px solid #e2e8f0;
-        font:inherit; font-size:13px; }
-  button.b:hover { border-color:#fb923c; }
+  .card { padding:16px; border:1px solid var(--line); border-radius:var(--radius-lg);
+          background:var(--surface); box-shadow:var(--shadow); }
+  .card h3 { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:baseline;
+             margin:0 0 10px; font-size:15px; color:var(--ink); }
+  .card h3 small { color:var(--muted); font-weight:500; font-size:11px; }
+  button.b { padding:7px 13px; border-radius:9px; cursor:pointer;
+             background:var(--surface); color:var(--ink); border:1px solid var(--line);
+             font-size:13px; font-weight:650; transition:border-color .15s,background .15s; }
+  button.b:hover { border-color:#93c5fd; background:var(--primary-soft); }
   button.b:disabled { opacity:.45; cursor:not-allowed; }
-  button.b.warn { border-color:#fecaca; color:#dc2626; }
-  button.b.on { background:#166534; border-color:#22c55e; }
+  button.b.warn { border-color:#fecaca; color:var(--danger); background:#fff7f7; }
+  button.b.warn:hover { border-color:#fca5a5; background:#fef2f2; }
+  button.b.on { background:#166534; border-color:#22c55e; color:#ffffff; }
   .btnrow { display:flex; flex-wrap:wrap; gap:8px; }
-  .note { color:#64748b; font-size:11px; margin:6px 0 0; }
-  .logbox { max-height:240px; overflow:auto; font-size:12px; }
-  .logbox .t { color:#64748b; margin-right:6px; }
-  .logbox .bad { color:#dc2626; }
-  .logbox .ok { color:#16a34a; }
+  .note { margin:7px 0 0; color:var(--muted); font-size:12px; }
+  .statusLine { margin:0 0 10px; font-size:13px; }
+  .statusLine b { color:var(--ink); }
+  #spawnCmd { color:var(--primary); font-family:var(--mono); }
+  input[type="number"] { width:72px; padding:5px 7px; border:1px solid var(--line);
+                          border-radius:8px; background:var(--surface); color:var(--ink); }
+  label { color:var(--muted); font-size:12px; }
+  label:has(input[type="checkbox"]) { display:inline-flex; gap:7px; align-items:center;
+                                      padding:7px 9px; border:1px solid var(--line);
+                                      border-radius:9px; background:var(--surface-soft);
+                                      cursor:pointer; }
+  .logbox { max-height:240px; overflow:auto; padding:10px 12px; border-radius:10px;
+            background:var(--surface-soft); border:1px solid var(--line);
+            font:12px/1.7 var(--mono); }
+  .logbox > div + div { margin-top:3px; }
+  .logbox .t { margin-right:7px; color:var(--muted); }
+  .logbox .bad { color:var(--danger); }
+  .logbox .ok { color:var(--success); }
+  #eventLogFilters button.b.on { background:var(--primary); border-color:var(--primary); color:#ffffff; }
+  #eventLog .lg-row { display:flex; gap:7px; align-items:baseline; }
+  #eventLog .lg-t { flex:none; color:var(--muted); }
+  #eventLog .lg-src { flex:none; padding:0 6px; border-radius:999px; font-size:10px;
+                      font-weight:700; background:var(--primary-soft); color:var(--primary); }
+  #eventLog .lg-src.lora { background:#fff7ed; color:#c2410c; }
+  #eventLog .lg-src.auto { background:#f0fdf4; color:#15803d; }
+  #eventLog .lg-src.sim { background:#f5f3ff; color:#7c3aed; }
+  #eventLog .lg-ok { color:var(--success); }
+  #eventLog .lg-bad { color:var(--danger); }
+  #eventLog .lg-msg { flex:1; min-width:0; overflow-wrap:anywhere; }
+  details.card { padding:0; overflow:hidden; }
+  details.card > summary { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:baseline;
+                          padding:14px 16px; list-style:none; cursor:pointer;
+                          font-size:14px; font-weight:750; user-select:none; }
+  details.card > summary::-webkit-details-marker { display:none; }
+  details.card > summary::after { content:"▾"; margin-left:auto; color:var(--muted);
+                                  font-size:15px; transition:transform .15s; }
+  details.card > summary:hover { background:var(--surface-soft); }
+  details.card[open] > summary::after { transform:rotate(180deg); }
+  details.card > summary small { color:var(--muted); font-size:11px; font-weight:500; }
+  .detailsBody { padding:0 16px 16px; border-top:1px solid var(--line); }
+  .detailsBody > :first-child { margin-top:14px; }
 
-  /* ---- 模式控制页 ---- */
-  .modeGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
-  button.mode { padding:14px 10px; border-radius:10px; cursor:pointer;
-        background:#ffffff; color:#1e293b; border:2px solid #e2e8f0;
-        font:inherit; font-weight:700; font-size:15px; }
-  button.mode small { display:block; font-weight:400; font-size:11px; color:#94a3b8; margin-top:3px; }
-  button.mode:hover { border-color:#fb923c; }
-  button.mode:active { transform:scale(.97); }
-  button.mode:disabled { opacity:.4; cursor:not-allowed; }
-  button.mode.busy { border-color:#f59e0b; }
+  /* ---- 模式控制 ---- */
+  .modeGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:9px; }
+  button.mode { min-height:62px; padding:11px 9px; border-radius:11px; cursor:pointer;
+                background:var(--surface); color:var(--ink); border:1px solid var(--line);
+                font-weight:750; font-size:14px; transition:border-color .15s,background .15s; }
+  button.mode small { display:block; margin-top:3px; color:var(--muted);
+                      font:11px/1.4 var(--mono); }
+  button.mode:hover { border-color:#93c5fd; background:var(--primary-soft); }
+  button.mode:active { transform:translateY(1px); }
+  button.mode:disabled { opacity:.42; cursor:not-allowed; }
+  button.mode.busy { border-color:#fbbf24; background:#fffbeb; }
 
-  /* ---- 模拟注入页 ---- */
-  .simrow { display:flex; align-items:center; gap:10px; padding:10px 0;
-            border-bottom:1px dashed #e2e8f0; }
+  /* ---- 模拟注入 ---- */
+  .simrow { display:flex; align-items:center; gap:12px; padding:12px 0;
+            border-bottom:1px dashed var(--line); }
   .simrow:last-child { border-bottom:none; }
   .simrow .desc { flex:1; min-width:0; }
   .simrow .desc b { font-size:13px; }
-  .simrow .desc span { display:block; color:#64748b; font-size:11px; }
-  .sw { width:52px; height:26px; border-radius:13px; background:#e2e8f0;
-        border:1px solid #475569; position:relative; cursor:pointer; flex:none;
-        transition:background .2s; }
-  .sw::after { content:""; position:absolute; top:2px; left:2px; width:20px;
-        height:20px; border-radius:50%; background:#94a3b8; transition:left .2s,background .2s; }
-  .sw.on { background:#166534; border-color:#22c55e; }
-  .sw.on::after { left:28px; background:#dcfce7; }
+  .simrow .desc span { display:block; margin-top:2px; color:var(--muted); font-size:12px; }
+  .sw { position:relative; flex:none; width:50px; height:28px; padding:0;
+        border:1px solid #cbd5e1; border-radius:999px; background:#e2e8f0;
+        cursor:pointer; transition:background .18s,border-color .18s; }
+  .sw::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px;
+               border-radius:50%; background:#ffffff; box-shadow:0 1px 3px rgba(15,23,42,.22);
+               transition:left .18s; }
+  .sw.on { background:var(--success); border-color:var(--success); }
+  .sw.on::after { left:25px; }
 
   /* ---- 远端控制台 ---- */
-  .linkstat { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
-  .pathline { background:#ffffff; border:1px solid #e2e8f0; border-radius:6px;
-              padding:6px 8px; font-size:12px; color:#ea580c; word-break:break-all; }
-  .rbtns { display:flex; flex-wrap:wrap; gap:10px; }
-  button.cmd { flex:1 1 130px; padding:12px 10px; border-radius:10px; cursor:pointer;
-        background:#ffffff; color:#1e293b; border:2px solid #e2e8f0;
-        font:inherit; font-weight:700; font-size:14px; text-align:center; }
-  button.cmd small { display:block; font-weight:400; font-size:11px; color:#94a3b8; margin-top:2px; }
-  button.cmd:hover { border-color:#fb923c; }
+  .linkstat { display:flex; flex-wrap:wrap; gap:7px; margin:10px 0 0; }
+  .pathline { padding:8px 10px; border:1px solid #fed7aa; border-radius:9px;
+              background:#fff7ed; color:#9a3412; font:12px/1.5 var(--mono); word-break:break-all; }
+  .rbtns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+  button.cmd { min-height:58px; padding:10px; border-radius:11px; cursor:pointer;
+               background:var(--surface); color:var(--ink); border:1px solid var(--line);
+               font-weight:750; font-size:13px; text-align:center;
+               transition:border-color .15s,background .15s; }
+  button.cmd small { display:block; margin-top:2px; color:var(--muted);
+                     font:10px/1.4 var(--mono); }
+  button.cmd:hover { border-color:#93c5fd; background:var(--primary-soft); }
   button.cmd:disabled { opacity:.4; cursor:not-allowed; }
-  button.cmd.ready { border-color:#f59e0b; box-shadow:0 0 0 2px rgba(245,158,11,.4);
-        background:rgba(245,158,11,.12); animation: pulse 1.6s ease-in-out infinite; }
-  button.cmd .abadge { display:none; margin-left:6px; padding:0 6px; border-radius:8px;
-        font-size:11px; background:#1d4ed8; color:#dbeafe; }
+  button.cmd.ready { border-color:#f59e0b; background:#fffbeb;
+                     box-shadow:0 0 0 3px rgba(245,158,11,.14); }
+  button.cmd .abadge { display:none; margin-left:6px; padding:1px 6px; border-radius:999px;
+                       font-size:10px; background:var(--primary); color:#ffffff; }
   button.cmd.armed .abadge { display:inline-block; }
-  #autoBox { display:flex; gap:12px; align-items:center; flex-wrap:wrap;
-             padding:10px 12px; border-radius:8px; background:#ffffff;
-             border:1px solid #e2e8f0; margin-bottom:10px; }
-  #autoText { flex:1; min-width:200px; font-size:13px; color:#475569; }
-  #autoText b { color:#ea580c; }
+  #autoBox { display:flex; gap:11px; align-items:center; flex-wrap:wrap;
+             padding:11px 12px; margin-bottom:11px; border:1px solid var(--line);
+             border-radius:11px; background:var(--surface-soft); }
+  #autoText { flex:1; min-width:180px; color:var(--muted); font-size:12px; }
+  #autoText b { color:var(--primary); }
   .staTable { width:100%; border-collapse:collapse; font-size:12px; }
-  .staTable th, .staTable td { text-align:left; padding:3px 6px;
-        border-bottom:1px solid #e2e8f0; }
-  .staTable th { color:#94a3b8; font-weight:400; }
-  .flog { font-size:11px; line-height:1.7; }
-  .flog .tx { color:#ea580c; }
-  .flog .rx { color:#16a34a; }
-  .flog .t { color:#64748b; margin-right:5px; }
+  .staTable th,.staTable td { padding:6px 7px; text-align:left;
+                              border-bottom:1px solid var(--line); }
+  .staTable th { color:var(--muted); font-weight:600; background:var(--surface-soft); }
+  .staTable tr:last-child td { border-bottom:none; }
+  .flog { font-size:11px; }
+  .flog .tx { color:var(--primary); }
+  .flog .rx { color:var(--success); }
+  .flog .t { color:var(--muted); }
 
   /* ---- 虚拟手柄页 ---- */
-  body.joy { overflow:hidden; overscroll-behavior:none;
-             display:flex; flex-direction:column;
+  body.joy { overflow:hidden; overscroll-behavior:none; display:flex; flex-direction:column;
              height:100vh; height:100dvh; }
-  body.joy footer { display:none; }
-  body.joy #staleBar { display:none !important; }
-  body.joy header .chip { display:none; }
-  #viewJoy { display:none; flex:1; min-height:0; flex-direction:column;
-             gap:12px; padding:12px; width:100%; max-width:760px;
-             margin:0 auto; }
+  body.joy footer, body.joy #staleBar, body.joy header .chip { display:none !important; }
+  #viewJoy { display:none; flex:1; min-height:0; flex-direction:column; gap:14px;
+             width:100%; max-width:860px; margin:0 auto; padding:16px; }
   #joyStatus { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-  #joyBtns { display:flex; gap:12px; justify-content:center; flex-wrap:wrap; }
-  #joyDpad { display:grid; grid-template-columns:repeat(3, 58px);
-             grid-template-rows:repeat(3, 46px); gap:5px; justify-content:center; }
-  button.dp { border-radius:10px; background:#ffffff; color:#1e293b;
-              border:2px solid #e2e8f0; font:inherit; font-weight:700;
-              font-size:16px; line-height:1.1; touch-action:none;
-              user-select:none; -webkit-user-select:none;
-              -webkit-tap-highlight-color:transparent; cursor:pointer; }
-  button.dp small { display:block; font-weight:400; font-size:10px; color:#94a3b8; }
-  button.dp.on { background:#166534; border-color:#22c55e; }
+  #joyBtns { display:flex; gap:14px; justify-content:center; flex-wrap:wrap; }
+  #joyDpad { display:grid; grid-template-columns:repeat(3,62px);
+             grid-template-rows:repeat(3,50px); gap:6px; justify-content:center; }
+  button.dp,button.pad { border:1px solid var(--line); background:var(--surface);
+                         color:var(--ink); cursor:pointer; touch-action:none;
+                         user-select:none; -webkit-user-select:none;
+                         -webkit-tap-highlight-color:transparent;
+                         box-shadow:0 3px 10px rgba(15,23,42,.06); }
+  button.dp { border-radius:12px; font-weight:750; font-size:16px; line-height:1.1; }
+  button.dp small,button.pad small { display:block; color:var(--muted);
+                                     font-weight:500; font-size:11px; }
+  button.dp.on,button.pad.on { background:var(--success); border-color:var(--success); color:#ffffff; }
+  button.dp.on small,button.pad.on small { color:#dcfce7; }
   button.dp[data-dpad=up] { grid-column:2; grid-row:1; }
   button.dp[data-dpad=left] { grid-column:1; grid-row:2; }
   button.dp[data-dpad=right] { grid-column:3; grid-row:2; }
   button.dp[data-dpad=down] { grid-column:2; grid-row:3; }
-  button.pad { min-width:68px; min-height:68px; border-radius:50%;
-               background:#ffffff; color:#1e293b; border:2px solid #e2e8f0;
-               font:inherit; font-weight:700; font-size:18px; line-height:1.15;
-               touch-action:none; user-select:none; -webkit-user-select:none;
-               -webkit-tap-highlight-color:transparent; cursor:pointer; }
-  button.pad small { display:block; font-weight:400; font-size:11px; color:#94a3b8; }
-  button.pad.on { background:#166534; border-color:#22c55e; }
+  button.pad { min-width:76px; min-height:76px; border-radius:50%;
+               font-weight:800; font-size:19px; line-height:1.15; }
   #joySticks { flex:1; min-height:0; display:flex; align-items:stretch;
-               justify-content:space-around; gap:16px; }
+               justify-content:space-around; gap:18px; }
   .stickBox { display:flex; flex-direction:column; align-items:center;
-              justify-content:flex-end; gap:8px; min-width:0; }
+              justify-content:flex-end; gap:9px; min-width:0; }
   .stick { position:relative; flex:0 1 auto; min-height:0;
-           height:min(38vmin, 250px); aspect-ratio:1/1; border-radius:50%;
-           background:#ffffff; border:2px solid #e2e8f0; touch-action:none;
-           user-select:none; -webkit-user-select:none;
+           height:min(40vmin,270px); aspect-ratio:1/1; border-radius:50%;
+           border:1px solid #cbd5e1; background:radial-gradient(circle,#ffffff,#eef2f7);
+           box-shadow:inset 0 2px 8px rgba(15,23,42,.06),0 8px 20px rgba(15,23,42,.08);
+           touch-action:none; user-select:none; -webkit-user-select:none;
            -webkit-tap-highlight-color:transparent; }
-  .stick::before { content:""; position:absolute; inset:0; margin:auto;
-                   width:70%; height:70%; border-radius:50%;
-                   border:1px dashed #e2e8f0; }
+  .stick::before { content:""; position:absolute; inset:0; margin:auto; width:70%; height:70%;
+                   border:1px dashed #cbd5e1; border-radius:50%; }
   .knob { position:absolute; left:50%; top:50%; width:44%; height:44%;
-          margin:-22% 0 0 -22%; border-radius:50%; background:#e2e8f0;
-          border:2px solid #64748b; pointer-events:none; transition:transform .08s; }
-  .stick.live .knob { background:#ea580c; border-color:#fb923c; transition:none; }
-  .stickLabel { color:#94a3b8; font-size:12px; white-space:nowrap; }
-  .stickLabel span { color:#1e293b; }
-  #joyHint { color:#64748b; font-size:11px; text-align:center; }
+          margin:-22% 0 0 -22%; border:1px solid #94a3b8; border-radius:50%;
+          background:linear-gradient(145deg,#ffffff,#e2e8f0);
+          box-shadow:0 5px 14px rgba(15,23,42,.18); pointer-events:none;
+          transition:transform .08s; }
+  .stick.live .knob { background:linear-gradient(145deg,#60a5fa,#2563eb);
+                      border-color:#1d4ed8; transition:none; }
+  .stickLabel { color:var(--muted); font-size:12px; white-space:nowrap; }
+  .stickLabel span { color:var(--ink); font-family:var(--mono); }
+  #joyHint { color:var(--muted); font-size:12px; text-align:center; }
 
-  #toast { position:fixed; top:12px; right:12px; padding:8px 14px; border-radius:8px;
-           background:#f0fdf4; border:1px solid #86efac; color:#166534; font-size:13px;
-           opacity:0; transition:opacity .25s; pointer-events:none; max-width:60vw; z-index:9; }
-  #toast.show { opacity:1; }
-  #toast.bad { background:#fef2f2; border-color:#fca5a5; color:#b91c1c; }
-  footer { position:fixed; bottom:0; right:8px; color:#475569; font-size:11px;
-           background:#f1f5f9; padding:0 4px; }
+  #toast { position:fixed; top:76px; right:20px; z-index:40; max-width:min(60vw,420px);
+           padding:10px 15px; border:1px solid #86efac; border-radius:11px;
+           background:#f0fdf4; color:#166534; font-size:13px; font-weight:650;
+           opacity:0; transform:translateY(-6px); transition:opacity .2s,transform .2s;
+           pointer-events:none; box-shadow:var(--shadow); }
+  #toast.show { opacity:1; transform:translateY(0); }
+  #toast.bad { border-color:#fca5a5; background:#fef2f2; color:#b91c1c; }
+  footer { position:fixed; right:14px; bottom:0; padding:2px 6px; color:var(--muted);
+           background:rgba(243,246,250,.92); font-size:11px; }
 
   /* ---- 相机 MJPEG ---- */
-  #camImg { display:block; width:100%; aspect-ratio:848/480; background:#0f172a;
-            border-radius:8px; object-fit:contain; }
-  #camWrap { position:relative; }
-  #camZoom { position:absolute; top:8px; right:8px; width:36px; height:36px;
-             border-radius:8px; cursor:pointer; font:inherit; font-size:19px;
-             line-height:1; color:#e2e8f0; background:rgba(15,23,42,.45);
-             border:1px solid rgba(255,255,255,.35); }
-  #camZoom:hover { background:rgba(15,23,42,.7); }
-  #camOverlay { position:fixed; inset:0; z-index:60; display:none;
-                align-items:center; justify-content:center; flex-direction:column;
-                gap:12px; background:rgba(15,23,42,.93); }
+  #camImg { display:block; width:100%; aspect-ratio:848/480; border-radius:11px;
+            background:#0f172a; object-fit:contain; }
+  #camWrap { position:relative; overflow:hidden; border-radius:11px; background:#0f172a; }
+  #camOff { position:absolute; inset:0; display:flex; flex-direction:column; gap:4px;
+            align-items:center; justify-content:center; text-align:center;
+            color:#cbd5e1; font-size:13px; font-weight:650; pointer-events:none; }
+  #camOff small { color:#94a3b8; font-weight:500; font-size:11px; }
+  #camWrap.live #camOff { display:none; }
+  #camImg:not([src]) { visibility:hidden; }
+  .camgrp { margin-left:4px; color:var(--muted); font-size:12px; font-weight:650; }
+  .camgrp:first-child { margin-left:0; }
+  #camCtrl button.b { padding:5px 10px; }
+  #camCtrl button.b.on { background:var(--primary); border-color:var(--primary); color:#ffffff; }
+  #camZoom { position:absolute; top:9px; right:9px; width:38px; height:38px;
+             border:1px solid rgba(255,255,255,.35); border-radius:10px; cursor:pointer;
+             background:rgba(15,23,42,.55); color:#ffffff; font-size:20px; line-height:1; }
+  #camZoom:hover { background:rgba(15,23,42,.78); }
+  #camOverlay { position:fixed; inset:0; z-index:60; display:none; flex-direction:column;
+                align-items:center; justify-content:center; gap:12px;
+                background:rgba(15,23,42,.94); }
   #camOverlay.show { display:flex; }
   #camOverlay img { max-width:96vw; max-height:90vh; width:auto; height:auto;
-                    background:#0f172a; border-radius:8px; object-fit:contain; }
-  #camShrink { padding:6px 14px; border-radius:8px; cursor:pointer;
-               font:inherit; font-size:13px; color:#e2e8f0;
-               background:rgba(15,23,42,.5); border:1px solid rgba(255,255,255,.35); }
-  #camShrink:hover { background:rgba(15,23,42,.75); }
+                    border-radius:10px; background:#0f172a; object-fit:contain; }
+  #camShrink { padding:8px 16px; border:1px solid rgba(255,255,255,.35); border-radius:10px;
+               cursor:pointer; background:rgba(15,23,42,.55); color:#ffffff; }
+
+  @media (max-width:1320px) {
+    .mainLayout { grid-template-columns:minmax(0,1fr) 350px; }
+  }
+  @media (max-width:1120px) {
+    .mainLayout { grid-template-columns:minmax(0,1fr); }
+    #sideCol { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; }
+  }
+  @media (max-width:760px) {
+    header { position:static; padding:11px 13px; }
+    header .title { width:100%; margin-bottom:3px; font-size:16px; }
+    header #chipCpu, header #chipMem, header #chipTemp,
+    header #chipDisk, header #chipSelf { display:none; }
+    #tabs { padding:7px 13px; }
+    .view { padding:13px 13px 56px; }
+    #sideCol { grid-template-columns:minmax(0,1fr); }
+    ul.tree ul { padding-left:10px; }
+    ul.tree li { padding-left:10px; }
+    ul.tree li::after { width:8px; }
+    .treeCard { padding:13px; }
+    .node { max-width:100%; padding:6px 8px; font-size:12px; }
+    .node .nm, .node .fb { overflow-wrap:anywhere; }
+    #phaseBox { padding:13px 14px; }
+    #phaseName { font-size:20px; }
+    .node { max-width:100%; }
+    .rbtns { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    #toast { top:12px; right:12px; }
+  }
+  @media (max-width:430px) {
+    #sideA .modeGrid { grid-template-columns:minmax(0,1fr); }
+    #sideA .modeGrid button.mode:last-child:nth-child(odd) { grid-column:auto; }
+    #joyBtns { gap:9px; }
+    button.pad { min-width:66px; min-height:66px; }
+    #joyDpad { grid-template-columns:repeat(3,54px); grid-template-rows:repeat(3,46px); }
+  }
+  @media (max-height:500px) and (orientation:landscape) {
+    body.joy header { padding:6px 14px; }
+    body.joy #tabs { padding:4px 14px; }
+    body.joy #tabs button { padding:5px 12px; font-size:12px; }
+    body.joy #viewJoy { display:grid !important;
+                       grid-template-columns:190px minmax(0,1fr);
+                       grid-template-rows:auto auto 1fr auto;
+                       gap:7px 18px; padding:8px 16px; }
+    #joyStatus { grid-column:1 / -1; grid-row:1; }
+    #joyBtns { grid-column:1; grid-row:2; gap:8px; }
+    #joyDpad { grid-column:1; grid-row:3; align-self:end;
+               grid-template-columns:repeat(3,48px);
+               grid-template-rows:repeat(3,40px); gap:5px; }
+    #joySticks { grid-column:2; grid-row:2 / 4; }
+    #joyHint { grid-column:1 / -1; grid-row:4; font-size:10px; line-height:1.35; }
+    button.pad { min-width:58px; min-height:58px; font-size:16px; }
+    .stick { height:min(34vh,180px); }
+  }
 </style>
 </head>
 <body>
@@ -1636,171 +1758,204 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   <span id="chipTemp" class="chip"><small>—°C</small></span>
   <span id="chipDisk" class="chip"><small>磁盘 —</small></span>
   <span id="chipSelf" class="chip"><small>看板 —</small></span>
+  <span id="simBadge" class="chip simBadge">仿真中</span>
 </header>
-<nav id="tabs">
-  <button id="tabBt" class="act">主控台</button>
-  <button id="tabJoy">虚拟手柄</button>
+<nav id="tabs" role="tablist" aria-label="看板视图">
+  <button id="tabBt" class="act" role="tab" aria-selected="true" aria-controls="viewBt">主控台</button>
+  <button id="tabJoy" role="tab" aria-selected="false" aria-controls="viewJoy">虚拟手柄</button>
 </nav>
 <div id="staleBar">⚠ 行为树数据超过 5 秒未更新（bt_state 停止？运行器是否在运行）——树转灰显</div>
 
-<div id="viewBt" class="view">
-  <div class="legend">
-    <span><span class="st" style="background:#f97316"></span>RUNNING 执行中</span>
-    <span><span class="st" style="background:#22c55e"></span>SUCCESS 已通过</span>
-    <span><span class="st" style="background:#ef4444"></span>FAILURE 未通过</span>
-    <span><span class="st" style="background:#2563eb"></span>当前节点</span>
-    <span><span class="st" style="background:#64748b"></span>INVALID 未访问</span>
-  </div>
-  <div id="phaseBox">
-    <div class="label">当前运行阶段</div>
-    <div id="phaseName">等待数据…</div>
-    <div id="phaseFb"></div>
+<div id="viewBt" class="view" role="tabpanel" aria-labelledby="tabBt">
+  <div class="legend" aria-label="行为树状态图例">
+    <span><span class="st" style="background:#2563eb"></span>RUNNING 执行中</span>
+    <span><span class="st" style="background:#16a34a"></span>SUCCESS 已通过</span>
+    <span><span class="st" style="background:#dc2626"></span>FAILURE 未通过</span>
+    <span><span class="st cur-sw"></span>当前节点</span>
+    <span><span class="st" style="background:#94a3b8"></span>INVALID 未访问</span>
   </div>
   <div class="mainLayout">
     <div id="treeCol">
-      <div id="treeSel"><span>树：</span>
-        <button data-tree="主链" class="act">主链（任务）</button>
-        <button data-tree="遥控测试链">遥控测试链</button>
-      </div>
-      <div id="waiting">等待 /grasp_hexapod/bt_state……<br>
-        灰显为完整树模板。请启动运行器：<b>run_real_bt.py</b>（实机）/ <b>bt_mock_world.py</b>（联调）。</div>
-      <div id="treeWrap"></div>
+      <section class="card treeCard" id="treeCard" aria-label="行为树运行状态">
+        <div id="phaseBox">
+          <div class="label">当前运行阶段</div>
+          <div id="phaseName">等待数据…</div>
+          <div id="phaseFb"></div>
+        </div>
+        <div id="treeSel"><span>树：</span>
+          <button data-tree="主链" class="act" aria-pressed="true">主链（任务）</button>
+          <button data-tree="遥控测试链" aria-pressed="false">遥控测试链</button>
+        </div>
+        <div id="waiting">等待 /grasp_hexapod/bt_state……<br>
+          灰显为完整树模板。请启动运行器：<b>run_real_bt.py</b>（实机）/ <b>bt_mock_world.py</b>（联调）。</div>
+        <div id="treeWrap"></div>
+      </section>
     </div>
-    <aside id="sideCol">
-     <div class="sideInner" id="sideA">
-      <div class="card">
-        <h3>模式控制 <small>/grasp_hexapod/switch_mode · 抢占式仲裁</small></h3>
-        <p class="note">行为树/遥控模式下均可手动切换（进行中请求被立即终结，WAIT_B 安全门只接受 home）；响应为阻塞式最终结果。</p>
-        <div id="modeGrid" class="modeGrid"></div>
-        <div class="btnrow" style="margin-top:10px">
-          <button class="b" data-gripper="open">夹爪 open（松开）</button>
-          <button class="b" data-gripper="clamp">夹爪 clamp（夹紧）</button>
+    <aside id="sideCol" aria-label="机器人控制面板">
+      <div class="sideInner" id="sideA">
+        <div class="card" id="modeCard">
+          <h3>模式控制 <small>/grasp_hexapod/switch_mode · 抢占式仲裁</small></h3>
+          <p class="note">行为树/遥控模式下均可手动切换（进行中请求被立即终结，WAIT_B 安全门只接受 home）；响应为阻塞式最终结果。</p>
+          <div id="modeGrid" class="modeGrid"></div>
+          <div class="btnrow" style="margin-top:10px">
+            <button class="b" data-gripper="open">夹爪 open（松开）</button>
+            <button class="b" data-gripper="clamp">夹爪 clamp（夹紧）</button>
+          </div>
         </div>
-        <div class="simrow" style="margin-top:10px"><div class="desc"><b>模拟模式服务</b>
-          <span>看板托管 switch_mode：每次调用<b>固定等待 N 秒后返回完成</b>（绝不立刻成功）；
-          不同模式互相抢占。真实执行端 / sim_feedback 在跑时请勿开启。</span></div>
-          <div class="sw" id="simModeSw"></div></div>
-        <div class="btnrow" style="margin-top:8px; align-items:center">
-          <label style="font-size:13px">延迟
-            <input type="number" id="simModeDelay" min="0" max="600" step="1"
-                   style="width:64px; background:#ffffff; color:#1e293b;
-                          border:1px solid #e2e8f0; border-radius:6px; padding:3px 6px"> 秒
-          </label>
-          <button class="b" id="simModeDelayBtn">应用延迟</button>
+        <details class="card">
+          <summary>请求日志 <small id="remoteCmdChip"></small></summary>
+          <div class="detailsBody"><div id="modeLog" class="logbox"></div></div>
+        </details>
+        <details class="card">
+          <summary>模拟模式服务 <small>仅仿真 / 调试</small></summary>
+          <div class="detailsBody">
+            <div class="simrow">
+              <div class="desc"><b>看板托管 switch_mode</b>
+                <span>每次调用固定等待 N 秒后返回完成，绝不立刻成功；不同模式互相抢占。真实执行端在运行时请勿开启。</span></div>
+              <button type="button" class="sw" id="simModeSw" role="switch" aria-checked="false" aria-label="模拟模式服务"></button>
+            </div>
+            <div class="btnrow" style="margin-top:10px; align-items:center">
+              <label>延迟
+                <input type="number" id="simModeDelay" min="0" max="600" step="1"> 秒
+              </label>
+              <button class="b" id="simModeDelayBtn">应用延迟</button>
+            </div>
+            <p class="note" id="simModeNote"></p>
+          </div>
+        </details>
+        <details class="card" id="simCard">
+          <summary>模拟注入 <small>周期发布仿真状态</small></summary>
+          <div class="detailsBody">
+            <p class="note">开关周期发布（传感器 2Hz / 编码器 2Hz / RTK 1Hz），停用即停发。真实驱动在运行时会与真实帧互相覆盖。</p>
+            <div class="simrow"><div class="desc"><b>传感器自检通过</b>
+              <span>/sensor_health 六路全在线 2Hz + 编码器帧 → 放行 IsSensorDataOk / WaitSensorsReady</span></div>
+              <button type="button" class="sw" data-sim-toggle="sensors" role="switch" aria-checked="false" aria-label="传感器自检通过"></button></div>
+            <div class="simrow"><div class="desc"><b>落地确认</b>
+              <span>/encoder_state 开=landed true（135°）/ 关=false，随传感器帧 2Hz → 放行 IsLandingConfirmed</span></div>
+              <button type="button" class="sw" data-sim-toggle="landed" role="switch" aria-checked="false" aria-label="落地确认"></button></div>
+            <div class="simrow"><div class="desc"><b>RTK 精准</b>
+              <span>/fix 对角协方差 0.01 m²（阈值 0.04）1Hz → 放行 WaitRtkPrecise</span></div>
+              <button type="button" class="sw" data-sim-toggle="rtk" role="switch" aria-checked="false" aria-label="RTK 精准"></button></div>
+          </div>
+        </details>
+        <details class="card">
+          <summary>一次性注入 <small>单帧调试</small></summary>
+          <div class="detailsBody">
+            <div class="btnrow">
+              <button class="b" data-sim-once="sensors_ok">全健康帧</button>
+              <button class="b" data-sim-once="landed">确认落地</button>
+              <button class="b" data-sim-once="not_landed">未落地</button>
+              <button class="b" data-sim-once="rtk_good">RTK 良好帧</button>
+              <button class="b warn" data-sim-once="rtk_bad">RTK 超限帧</button>
+              <button class="b warn" data-sim-once="sensor_bad_imu">imu 异常</button>
+              <button class="b warn" data-sim-once="sensor_bad_gps">gps 异常</button>
+              <button class="b warn" data-sim-once="sensor_bad_rtk">rtk 异常</button>
+              <button class="b warn" data-sim-once="sensor_bad_servo">servo 异常</button>
+              <button class="b warn" data-sim-once="sensor_bad_stereo">stereo 异常</button>
+              <button class="b warn" data-sim-once="sensor_bad_mono">mono 异常</button>
+            </div>
+            <p class="note">分路异常 → IsSensorDataOk 停走保持；恢复点「全健康帧」或开持续开关。</p>
+          </div>
+        </details>
+        <details class="card">
+          <summary>注入日志</summary>
+          <div class="detailsBody"><div id="simLog" class="logbox"></div></div>
+        </details>
+      </div><!-- /sideA -->
+      <div class="sideInner" id="sideB">
+        <div class="card" id="camCard">
+          <h3>相机 <small>MJPEG · 压缩直通优先</small></h3>
+          <div id="camWrap">
+            <img id="camImg" alt="未开启">
+            <div id="camOff">相机未开启<small>点击下方「开启画面」开始 MJPEG 拉流</small></div>
+            <button id="camZoom" type="button" title="放大画面" aria-label="放大相机画面">⤢</button>
+          </div>
+          <div class="btnrow" style="margin-top:10px">
+            <button class="b" id="camBtn">开启画面</button>
+          </div>
+          <div class="btnrow" id="camCtrl" style="margin-top:8px">
+            <span class="camgrp">来源</span>
+            <button class="b" data-cam-src="color">彩色</button>
+            <button class="b" data-cam-src="tag">Tag 框图</button>
+            <span class="camgrp">画质</span>
+            <button class="b" data-cam-q="raw">原画</button>
+            <button class="b" data-cam-q="std">标准</button>
+            <button class="b" data-cam-q="smooth">流畅</button>
+            <span class="camgrp">帧率</span>
+            <button class="b" data-cam-fps="2">2</button>
+            <button class="b" data-cam-fps="5">5</button>
+            <button class="b" data-cam-fps="8">8</button>
+            <button class="b" data-cam-fps="15">15</button>
+          </div>
+          <p class="note" id="camNote">默认关闭；开启后看板订阅相机推流，无人观看自动退订。Tag 框图需 AprilTag 检测器在运行。</p>
         </div>
-        <p class="note" id="simModeNote"></p>
-      </div>
-      <div class="card">
-        <h3>请求日志 <small id="remoteCmdChip"></small></h3>
-        <div id="modeLog" class="logbox"></div>
-      </div>
-      <div class="card">
-        <h3>模拟注入 <small>发布模拟信息通过状态自检（仅仿真/调试用）</small></h3>
-        <p class="note">开关周期发布（传感器 2Hz / 编码器 2Hz / RTK 1Hz），停用即停发；一次性按钮单帧生效。真实驱动在运行时会与真实帧互相覆盖。</p>
-        <div class="simrow"><div class="desc"><b>传感器自检通过</b>
-          <span>/sensor_health 六路全在线 2Hz + 编码器帧 → 放行 IsSensorDataOk / WaitSensorsReady（自检门需两者同时有帧）</span></div>
-          <div class="sw" data-sim-toggle="sensors"></div></div>
-        <div class="simrow"><div class="desc"><b>落地确认</b>
-          <span>/encoder_state 开=landed true（135°）/ 关=false，随传感器帧 2Hz → 放行 IsLandingConfirmed</span></div>
-          <div class="sw" data-sim-toggle="landed"></div></div>
-        <div class="simrow"><div class="desc"><b>RTK 精准</b>
-          <span>/fix 对角协方差 0.01 m²（阈值 0.04）1Hz → 放行 WaitRtkPrecise</span></div>
-          <div class="sw" data-sim-toggle="rtk"></div></div>
-      </div>
-      <div class="card">
-        <h3>一次性注入</h3>
-        <div class="btnrow">
-          <button class="b" data-sim-once="sensors_ok">全健康帧</button>
-          <button class="b" data-sim-once="landed">确认落地</button>
-          <button class="b" data-sim-once="not_landed">未落地</button>
-          <button class="b" data-sim-once="rtk_good">RTK 良好帧</button>
-          <button class="b warn" data-sim-once="rtk_bad">RTK 超限帧</button>
-          <button class="b warn" data-sim-once="sensor_bad_imu">imu 异常</button>
-          <button class="b warn" data-sim-once="sensor_bad_gps">gps 异常</button>
-          <button class="b warn" data-sim-once="sensor_bad_rtk">rtk 异常</button>
-          <button class="b warn" data-sim-once="sensor_bad_servo">servo 异常</button>
-          <button class="b warn" data-sim-once="sensor_bad_stereo">stereo 异常</button>
-          <button class="b warn" data-sim-once="sensor_bad_mono">mono 异常</button>
+        <div class="card" id="loraLinkCard">
+          <h3>LoRa 链路 <small>地面站仿真（/remote 定位到此）</small></h3>
+          <div class="btnrow">
+            <button class="b" data-link="pty">PTY 虚拟串口</button>
+            <button class="b" data-link="topic">话题直发</button>
+            <button class="b warn" data-link="off">关闭</button>
+          </div>
+          <div id="ptyBox" style="display:none; margin-top:10px;">
+            <div class="pathline" id="ptyPath">—</div>
+            <p class="note">真实 lora_node 从上述虚拟串口收发（完整串口协议+校验）。启动命令：<br>
+              <span id="spawnCmd"></span></p>
+            <label><input type="checkbox" id="spawnChk"> 自动拉起 lora_node（子进程，随看板退出）</label>
+          </div>
+          <p class="note" id="linkNote"></p>
+          <div class="linkstat">
+            <span id="lstatTx" class="chip">TX 0</span>
+            <span id="lstatRx" class="chip">RX 0</span>
+            <span id="lstatDrop" class="chip">丢帧 0</span>
+            <span id="lstatLast" class="chip">最近RX —</span>
+          </div>
         </div>
-        <p class="note">分路异常 → IsSensorDataOk 停走保持；恢复点「全健康帧」或开持续开关。</p>
-      </div>
-      <div class="card">
-        <h3>注入日志</h3>
-        <div id="simLog" class="logbox"></div>
-      </div>
-     </div><!-- /sideA -->
-     <div class="sideInner" id="sideB">
-      <div class="card" id="camCard">
-        <h3>相机 <small>/camera/color/image_raw · MJPEG ≤8fps</small></h3>
-        <div id="camWrap">
-          <img id="camImg" alt="未开启">
-          <button id="camZoom" title="放大画面">⤢</button>
+        <div class="card">
+          <h3>发布模式 <small>命令经当前 LoRa 链路下发</small></h3>
+          <div id="autoBox">
+            <button type="button" class="sw" id="autoSw" role="switch" aria-checked="false" aria-label="自动放行模式"></button>
+            <b id="autoLabel">手动模式</b>
+            <div id="autoText">命令按钮中<b>亮起</b>的为当前步骤可发命令，点击发布</div>
+          </div>
+          <div class="rbtns" id="cmdBtns"></div>
+          <p class="note" id="remoteHint"></p>
+          <div class="btnrow" style="margin-top:10px">
+            <button class="b warn" id="bogusBtn">发送非法命令 BOGUS（测试失败回退）</button>
+          </div>
         </div>
-        <div class="btnrow" style="margin-top:8px">
-          <button class="b" id="camBtn">开启画面</button>
+        <div class="card">
+          <h3>机器人状态 <small>bt_state + STA 回传</small></h3>
+          <p class="note statusLine">阶段 <b id="rPhase">—</b> · 任务 <b id="rMission">—</b> · 根 <b id="rRoot">—</b></p>
+          <table class="staTable"><thead><tr><th>时间</th><th>STA 状态</th><th>x</th><th>y</th></tr></thead>
+            <tbody id="staBody"></tbody></table>
         </div>
-        <p class="note" id="camNote">默认关闭；开启后看板订阅相机推 JPEG。关闭画面或无人观看时看板不订阅相机，零开销。</p>
-      </div>
-      <div class="card" id="loraLinkCard">
-        <h3>LoRa 链路 <small>地面站仿真（/remote 定位到此）</small></h3>
-        <div class="btnrow">
-          <button class="b" data-link="pty">PTY 虚拟串口</button>
-          <button class="b" data-link="topic">话题直发</button>
-          <button class="b warn" data-link="off">关闭</button>
-        </div>
-        <div id="ptyBox" style="display:none; margin-top:10px;">
-          <div class="pathline" id="ptyPath">—</div>
-          <p class="note">真实 lora_node 从上述虚拟串口收发（完整串口协议+校验）。启动命令：<br>
-            <span id="spawnCmd" style="color:#ea580c"></span></p>
-          <label style="font-size:13px;cursor:pointer">
-            <input type="checkbox" id="spawnChk"> 自动拉起 lora_node（子进程，随看板退出）
-          </label>
-        </div>
-        <p class="note" id="linkNote"></p>
-        <div class="linkstat">
-          <span id="lstatTx" class="chip">TX 0</span>
-          <span id="lstatRx" class="chip">RX 0</span>
-          <span id="lstatDrop" class="chip">丢帧 0</span>
-          <span id="lstatLast" class="chip">最近RX —</span>
-        </div>
-      </div>
-      <div class="card">
-        <h3>发布模式 <small>命令经当前 LoRa 链路下发</small></h3>
-        <div id="autoBox">
-          <div class="sw" id="autoSw"></div>
-          <b style="font-size:14px" id="autoLabel">手动模式</b>
-          <div id="autoText">命令按钮中<b>亮起</b>的为当前步骤可发命令，点击发布</div>
-        </div>
-        <div class="rbtns" id="cmdBtns"></div>
-        <p class="note" id="remoteHint"></p>
-        <div class="btnrow" style="margin-top:8px">
-          <button class="b warn" id="bogusBtn">发送非法命令 BOGUS（测试失败回退）</button>
-        </div>
-      </div>
-      <div class="card">
-        <h3>机器人状态 <small>bt_state + STA 回传</small></h3>
-        <div style="font-size:13px; margin-bottom:8px;">
-          阶段 <b id="rPhase" style="color:#ea580c">—</b> ·
-          任务 <b id="rMission" style="color:#16a34a">—</b> ·
-          根 <b id="rRoot">—</b>
-        </div>
-        <table class="staTable"><thead><tr><th>时间</th><th>STA 状态</th><th>x</th><th>y</th></tr></thead>
-          <tbody id="staBody"></tbody></table>
-      </div>
-      <div class="card">
-        <h3>帧日志 <small>含校验和原文</small></h3>
-        <div id="frameLog" class="logbox flog"></div>
-      </div>
-      <div class="card">
-        <h3>放行日志</h3>
-        <div id="autoLog" class="logbox"></div>
-      </div>
-     </div><!-- /sideB -->
+        <details class="card">
+          <summary>帧日志 <small>含校验和原文</small></summary>
+          <div class="detailsBody"><div id="frameLog" class="logbox flog"></div></div>
+        </details>
+        <details class="card">
+          <summary>放行日志</summary>
+          <div class="detailsBody"><div id="autoLog" class="logbox"></div></div>
+        </details>
+        <details class="card">
+          <summary>事件日志 <small id="eventLogCount"></small></summary>
+          <div class="detailsBody">
+            <div id="eventLogFilters" class="btnrow" style="margin-bottom:10px">
+              <button class="b on" data-logf="all">全部</button>
+              <button class="b" data-logf="mode">模式</button>
+              <button class="b" data-logf="lora">LoRa</button>
+              <button class="b" data-logf="auto">放行</button>
+              <button class="b" data-logf="sim">注入</button>
+            </div>
+            <div id="eventLog" class="logbox"></div>
+          </div>
+        </details>
+      </div><!-- /sideB -->
     </aside>
   </div>
 </div>
 
-<div id="viewJoy">
+<div id="viewJoy" role="tabpanel" aria-labelledby="tabJoy">
   <div id="joyStatus">
     <span id="joyLink" class="chip"><small>/joy 状态 —</small></span>
     <span id="joySend" class="chip"><small>上报 —</small></span>
@@ -1835,10 +1990,10 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   <button id="camShrink">✕ 收起（Esc）</button>
 </div>
 <div id="toast"></div>
-<footer>自动刷新 1s · bt_dashboard v2</footer>
+<footer>自动刷新 1s · bt_dashboard v3</footer>
 <script>
 "use strict";
-var COLORS = { RUNNING:"#f97316", SUCCESS:"#22c55e", FAILURE:"#ef4444", INVALID:"#64748b" };
+var COLORS = { RUNNING:"#2563eb", SUCCESS:"#16a34a", FAILURE:"#dc2626", INVALID:"#94a3b8" };
 var MARKS  = { RUNNING:"●", SUCCESS:"✓", FAILURE:"✗", INVALID:"·" };
 var TEMPLATES = __TEMPLATES_JSON__;
 var MODE_DEFS = __MODES_JSON__;
@@ -1858,6 +2013,11 @@ function toast(msg, ok){
   t.className = "show" + (ok ? "" : " bad");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(function(){ t.className = ""; }, 2600);
+}
+function setSwitch(el, on){
+  if (!el) return;
+  el.classList.toggle("on", !!on);
+  el.setAttribute("aria-checked", on ? "true" : "false");
 }
 function post(path, body){
   return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
@@ -1880,14 +2040,53 @@ function showView(name){
     if (v !== "joy") el.classList.toggle("view", true);
   });
   VIEWS.forEach(function(v){
-    document.getElementById(TAB_OF[v]).className = (v === name) ? "act" : "";
+    var tab = document.getElementById(TAB_OF[v]);
+    var selected = (v === name);
+    tab.className = selected ? "act" : "";
+    tab.setAttribute("aria-selected", selected ? "true" : "false");
+    tab.tabIndex = selected ? 0 : -1;
   });
   document.body.className = joyActive ? "joy" : "";
+  if (("#" + name) !== location.hash)
+    history.replaceState(null, "", "#" + name);
   curView = name;
   if (wasJoy && !joyActive) joyRelease(true);
 }
-VIEWS.forEach(function(v){
-  document.getElementById(TAB_OF[v]).addEventListener("click", function(){ showView(v); });
+VIEWS.forEach(function(v, index){
+  var tab = document.getElementById(TAB_OF[v]);
+  tab.addEventListener("click", function(){ showView(v); });
+  tab.addEventListener("keydown", function(e){
+    var next = null;
+    if (e.key === "ArrowRight") next = (index + 1) % VIEWS.length;
+    if (e.key === "ArrowLeft") next = (index + VIEWS.length - 1) % VIEWS.length;
+    if (e.key === "Home") next = 0;
+    if (e.key === "End") next = VIEWS.length - 1;
+    if (next == null) return;
+    e.preventDefault();
+    showView(VIEWS[next]);
+    document.getElementById(TAB_OF[VIEWS[next]]).focus();
+  });
+});
+function scrollToCard(id){
+  var el = document.getElementById(id);
+  if (el && el.scrollIntoView) el.scrollIntoView({ block:"start", behavior:"smooth" });
+}
+function openHashTarget(name){
+  if (name === "tree") scrollToCard("treeCard");
+  if (name === "modes") scrollToCard("modeCard");
+  if (name === "lora") scrollToCard("loraLinkCard");
+  if (name === "sim"){
+    var card = document.getElementById("simCard");
+    if (card) card.open = true;
+    scrollToCard("simCard");
+  }
+}
+window.addEventListener("hashchange", function(){
+  var name = location.hash.replace("#", "");
+  if (name === "joy"){ showView("joy"); return; }
+  showView("bt");
+  if (["tree", "modes", "lora", "sim"].indexOf(name) >= 0)
+    setTimeout(function(){ openHashTarget(name); }, 50);
 });
 
 /* ---- 行为树页：完整树渲染（实时数据优先，无数据用静态模板灰显） ---- */
@@ -1896,7 +2095,9 @@ document.querySelectorAll("#treeSel button").forEach(function(b){
   b.addEventListener("click", function(){
     treeChoice = b.dataset.tree;
     document.querySelectorAll("#treeSel button").forEach(function(x){
-      x.className = (x === b) ? "act" : ""; });
+      var selected = (x === b);
+      x.className = selected ? "act" : "";
+      x.setAttribute("aria-pressed", selected ? "true" : "false"); });
     lastTreeSig = "";           // 强制重渲染
     pollOnce();
   });
@@ -1976,7 +2177,9 @@ function renderBt(d){
     document.getElementById("treeSel").style.display = "flex";
   }
   document.querySelectorAll("#treeSel button").forEach(function(x){
-    x.className = (x.dataset.tree === treeChoice) ? "act" : ""; });
+    var selected = (x.dataset.tree === treeChoice);
+    x.className = selected ? "act" : "";
+    x.setAttribute("aria-pressed", selected ? "true" : "false"); });
   renderTree(nodes, bt.active_phase);
 }
 
@@ -2022,8 +2225,7 @@ function renderModes(d){
   document.querySelectorAll("button.mode").forEach(function(b){
     b.disabled = !!busy; b.classList.toggle("busy", !!busy); });
   var ss = (d.mode && d.mode.sim_service) || {};
-  var sw = document.getElementById("simModeSw");
-  if (sw) sw.classList.toggle("on", !!ss.on);
+  setSwitch(document.getElementById("simModeSw"), !!ss.on);
   var delayInput = document.getElementById("simModeDelay");
   if (delayInput && document.activeElement !== delayInput && ss.delay_s != null){
     delayInput.value = ss.delay_s;
@@ -2057,7 +2259,10 @@ document.querySelectorAll("[data-sim-once]").forEach(function(b){
 function renderSim(d){
   var sim = d.sim || {}, tg = sim.toggles || {};
   document.querySelectorAll("[data-sim-toggle]").forEach(function(sw){
-    sw.classList.toggle("on", !!tg[sw.dataset.simToggle]); });
+    setSwitch(sw, !!tg[sw.dataset.simToggle]); });
+  var simActive = Object.keys(tg).some(function(k){ return !!tg[k]; });
+  var simBadge = document.getElementById("simBadge");
+  if (simBadge) simBadge.classList.toggle("on", simActive);
   var log = sim.log || [];
   document.getElementById("simLog").innerHTML = log.slice(-12).map(function(e){
     return "<div><span class='t'>" + hms(e.t) + "</span>" +
@@ -2134,8 +2339,7 @@ function renderRemote(d){
   setChip(document.getElementById("chipLink"), "LoRa",
           lora.mode === "pty" ? "PTY" : (lora.mode === "topic" ? "直发" : "关"), lc);
   // 自动/手动
-  var sw = document.getElementById("autoSw");
-  sw.classList.toggle("on", !!r.auto_on);
+  setSwitch(document.getElementById("autoSw"), !!r.auto_on);
   document.getElementById("autoLabel").textContent = r.auto_on ? "自动模式" : "手动模式";
   // 命令按钮：链路开启才可用；手动模式建议亮起；自动模式待发标记
   var suggest = (!r.auto_on && r.suggest) ? r.suggest.ops : [];
@@ -2213,6 +2417,52 @@ setInterval(function(){                 // 倒计时平滑刷新（不重新拉�
   }
 }, 200);
 
+/* ---- 统一事件日志（模式 / LoRa / 放行 / 注入，可筛选） ---- */
+var logFilter = "all", lastLogSig = "";
+document.querySelectorAll("#eventLogFilters button").forEach(function(b){
+  b.addEventListener("click", function(){
+    logFilter = b.dataset.logf;
+    document.querySelectorAll("#eventLogFilters button").forEach(function(x){
+      var selected = (x === b);
+      x.classList.toggle("on", selected);
+      x.setAttribute("aria-pressed", selected ? "true" : "false");
+    });
+    lastLogSig = "";
+    renderLog(window.__lastData || {});
+  });
+});
+var LOG_SRCS = [
+  { key:"mode", label:"模式", get:function(d){ return (d.mode && d.mode.log) || []; } },
+  { key:"lora", label:"LoRa", get:function(d){
+      return (d.lora && d.lora.frames || []).map(function(f){
+        return { t:f.t, ok:true, msg:(f.dir === "tx" ? "↑TX " : "↓RX ")
+          + f.body + " *" + f.ck + "（" + f.via + "）" }; }); } },
+  { key:"auto", label:"放行", get:function(d){ return (d.remote && d.remote.log) || []; } },
+  { key:"sim",  label:"注入", get:function(d){ return (d.sim && d.sim.log) || []; } }
+];
+function renderLog(d){
+  var rows = [];
+  LOG_SRCS.forEach(function(s){
+    if (logFilter !== "all" && logFilter !== s.key) return;
+    s.get(d).forEach(function(e){
+      rows.push({ t:e.t, ok:e.ok, key:s.key, label:s.label, msg:e.msg }); });
+  });
+  rows.sort(function(a, b){ return a.t - b.t; });
+  rows = rows.slice(-80).reverse();
+  var sig = rows.length + "|" + logFilter + "|" +
+    (rows.length ? rows[0].t : 0) + "|" + (rows.length ? rows[rows.length - 1].t : 0);
+  if (sig === lastLogSig) return;
+  lastLogSig = sig;
+  document.getElementById("eventLog").innerHTML = rows.map(function(e){
+    return "<div class='lg-row'><span class='lg-t'>" + hms(e.t) + "</span>" +
+      "<span class='lg-src " + e.key + "'>" + e.label + "</span>" +
+      "<span class='" + (e.ok ? "lg-ok'>✓" : "lg-bad'>✗") + "</span>" +
+      "<span class='lg-msg'>" + esc(e.msg) + "</span></div>";
+  }).join("");
+  document.getElementById("eventLogCount").textContent =
+    rows.length ? rows.length + " 条" : "";
+}
+
 /* ---- 主渲染 + 1s 轮询（载荷未变跳过） ---- */
 function render(d){
   window.__lastData = d;
@@ -2221,6 +2471,7 @@ function render(d){
   renderSim(d);
   renderRemote(d);
   renderSimModeText(d);
+  renderLog(d);
 }
 var inflight = false, lastPayload = "";
 function pollOnce(){
@@ -2254,6 +2505,7 @@ function setSysChip(id, html, title){
   el.title = title || "";
 }
 function renderSys(d){
+  renderCamera(d.camera);
   var s = d.sys;
   if (!s) return;
   var tipHist = "";
@@ -2285,7 +2537,7 @@ function renderSys(d){
     (s.self_rss_mb == null ? "—" : s.self_rss_mb.toFixed(1) + " MB"));
 }
 var sysInflight = false, lastSysPayload = "";
-setInterval(function(){
+function pollSysOnce(){
   if (sysInflight) return;
   sysInflight = true;
   fetch("sys.json", { cache: "no-store" })
@@ -2297,7 +2549,8 @@ setInterval(function(){
       renderSys(JSON.parse(txt));
     })
     .catch(function(){ sysInflight = false; });
-}, 1000);
+}
+setInterval(pollSysOnce, 1000);
 
 /* ---- 虚拟手柄（/joy 原始帧，与实体手柄同话题同格式） ---- */
 var joyState = { axes:[0,0,0,0,0,0,0,0], buttons:[0,0,0,0,0,0,0,0,0,0,0] };
@@ -2445,7 +2698,7 @@ setInterval(function(){
         "<span class='st' style='background:" + (subs > 0 ? "#22c55e" : "#f59e0b") +
         "'></span>/joy 订阅 " + subs + (subs > 0 ? "（链路通）" : "（未启动遥控链）");
       document.getElementById("joySend").innerHTML =
-        "<span class='st' style='background:" + (joySendOk ? "#f97316" : "#ef4444") +
+        "<span class='st' style='background:" + (joySendOk ? "#16a34a" : "#dc2626") +
         "'></span>上报 " + (joySendOk ? "正常 ~20Hz" : "失败");
     })
     .catch(function(){});
@@ -2454,14 +2707,61 @@ setInterval(function(){
 /* ---- 相机 MJPEG ---- */
 var camOpen = false;
 var camImgEl = document.getElementById("camImg");
+/* ---- 相机来源/画质/帧率（服务端单一配置；/sys.json 1s 轮询内渲染） ---- */
+document.querySelectorAll("[data-cam-src],[data-cam-q],[data-cam-fps]").forEach(function(b){
+  b.addEventListener("click", function(){
+    var body = {};
+    if (b.dataset.camSrc) body.source = b.dataset.camSrc;
+    if (b.dataset.camQ) body.quality = b.dataset.camQ;
+    if (b.dataset.camFps) body.fps = parseFloat(b.dataset.camFps);
+    post("camera_cfg", body).then(function(res){
+      toast(res.ok ? "✔ " + res.msg : "✘ " + res.msg, res.ok);
+      pollSysOnce();
+    }).catch(function(){ toast("请求失败", false); });
+  });
+});
+function renderCamera(cam){
+  var host = document.getElementById("camCtrl");
+  if (!host) return;
+  var has = !!cam;
+  document.querySelectorAll("[data-cam-src]").forEach(function(b){
+    var selected = has && b.dataset.camSrc === cam.source;
+    var unavailable = b.dataset.camSrc === "tag" && (!cam || !cam.tag_available);
+    b.classList.toggle("on", selected);
+    b.setAttribute("aria-pressed", selected ? "true" : "false");
+    b.disabled = !has || unavailable;
+    b.title = unavailable ? "AprilTag 检测器未运行，无法切换" : "";
+  });
+  document.querySelectorAll("[data-cam-q]").forEach(function(b){
+    var selected = has && b.dataset.camQ === cam.quality;
+    b.classList.toggle("on", selected);
+    b.setAttribute("aria-pressed", selected ? "true" : "false");
+    b.disabled = !has;
+  });
+  document.querySelectorAll("[data-cam-fps]").forEach(function(b){
+    var selected = has && parseFloat(b.dataset.camFps) === cam.fps_cap;
+    b.classList.toggle("on", selected);
+    b.setAttribute("aria-pressed", selected ? "true" : "false");
+    b.disabled = !has;
+  });
+  var note = document.getElementById("camNote");
+  if (!has){
+    note.textContent = "相机服务不可用（未启动 ROS 相机链路）";
+    return;
+  }
+  note.textContent =
+    "源 " + cam.topic + " · " + cam.how + " · 实测 " + cam.measured_fps +
+    "fps · " + cam.kbps + " KB/s" + (cam.viewers ? "" : "（未观看）");
+}
 document.getElementById("camBtn").addEventListener("click", function(){
   var note = document.getElementById("camNote");
   camOpen = !camOpen;
+  document.getElementById("camWrap").classList.toggle("live", camOpen);
   if (camOpen){
     // 每次打开都换 URL：浏览器对同 URL 的 multipart 流中断后不会重新拉流
     camImgEl.src = "camera.mjpg?t=" + Date.now();
     this.textContent = "关闭画面";
-    note.textContent = "拉流中（MJPEG，≤8fps，JPEG q70）";
+    note.textContent = "拉流中…";
   } else {
     camImgEl.removeAttribute("src");
     this.textContent = "开启画面";
@@ -2496,15 +2796,16 @@ document.addEventListener("keydown", function(e){
   if (e.key === "Escape") camExitZoom();
 });
 
-/* ---- 启动：/remote 滚动定位到远端链路面板 ---- */
-showView("bt");
+/* ---- 启动：hash 深链；/remote 滚动定位到远端链路面板 ---- */
+var initHash = location.hash.replace("#", "");
+showView(initHash === "joy" ? "joy" : "bt");
 if (location.pathname.indexOf("remote") >= 0){
-  setTimeout(function(){
-    var lc = document.getElementById("loraLinkCard");
-    if (lc && lc.scrollIntoView) lc.scrollIntoView({ block: "start", behavior: "smooth" });
-  }, 600);
+  setTimeout(function(){ scrollToCard("loraLinkCard"); }, 600);
+} else if (["tree", "modes", "lora", "sim"].indexOf(initHash) >= 0){
+  setTimeout(function(){ openHashTarget(initHash); }, 300);
 }
 pollOnce();
+pollSysOnce();
 </script>
 </body>
 </html>
@@ -2534,41 +2835,163 @@ def get_page():
 # 相机 MJPEG 拉流（浏览器无需 ROS，直接看 /camera.mjpg）
 # ---------------------------------------------------------------------------
 class CameraFeed:
-    """raw 相机图像 → JPEG 帧，供 /camera.mjpg 的 multipart 流消费。
+    """相机/标注图 → MJPEG 推流：优先压缩直通，回退 raw 解码重编码。
 
-    - 编码约定与本机 orbbec 驱动的 image_transport compressed 插件一致：
-      rgb8 转 BGR 再 imencode（2026-11-26 用 C++ 探针实测过消费端颜色）。
-    - 按观看人数惰性订阅：0 个观看者时退订。rospy 收 848x480@15 Hz raw
-      固定吃 ~17% 单核的反序列化开销，不能常驻订阅。
-    - cv2 钉死单线程：opencv-python 线程池对 JPEG 编码是纯开销（本机实测
-      默认单帧 wall 4.0 ms 烧 23.4 ms CPU，单线程 wall 3.9 ms / 3.8 ms）。
-    - 不依赖 cv_bridge：rgb8/bgr8/mono8 直接 numpy + cv2 处理。
+    取流策略（以资源占用为准）：
+    - 优先订阅源话题的 /compressed 子话题。相机彩色流是设备 MJPG，orbbec
+      驱动把设备 JPEG 原样发到 /compressed（惰性发布，ob_camera_node
+      publishCompressedColorImage）；标注图是 image_transport 发布器，压缩
+      子话题按需发布。原画档把字节直接转给浏览器：零解码、零编码、不加载
+      OpenCV。
+    - /compressed 无发布者，或有发布者但 3 s 未出帧（静默回退），改为订阅
+      raw（sensor_msgs/Image）并 cv2 编码。raw 的反序列化固定吃 ~17% 单核，
+      只在回退时发生。
+    - 标准/流畅档在订阅侧重编码：480p q60 / 半尺寸 q55。
+    - 编码约定与本机 orbbec 驱动 image_transport compressed 插件一致：
+      rgb8 转 BGR 再 imencode（2026-11-26 用 C++ 探针实测过消费端颜色）；
+      压缩路径 imdecode 直接得 BGR，无需再转换。
+    - 按观看人数惰性订阅：0 个观看者时退订。cv2 钉死单线程（线程池对 JPEG
+      编码是纯开销，实测 23.4 ms → 3.8 ms CPU/帧）。
+
+    画质档 quality：raw=原画（压缩直通；raw 回退时按 q90 编码）、
+    std=标准 848x480 q60、smooth=流畅 半尺寸 q55。帧率 fps 丢帧限速，
+    页面在 2/5/8/15 间切换。
     """
     CHANNELS = {
         "rgb8": (3, True),   # (通道数, 是否需转 BGR)
         "bgr8": (3, False),
         "mono8": (1, False),
     }
+    FPS_CHOICES = (2.0, 5.0, 8.0, 15.0)
+    QUALITY_CHOICES = ("raw", "std", "smooth")
+    ENCODE = {"raw": (90, None), "std": (60, None), "smooth": (55, 0.5)}
 
-    def __init__(self, input_topic, fps, quality, log=print):
+    def __init__(self, color_topic, tag_topic, fps=8.0, quality="raw",
+                 log=print, subscribe=None, probe=None):
+        fps = float(fps)
         if fps <= 0.0:
             raise SystemExit("~camera_fps 必须大于 0，当前 %g" % fps)
-        if not 1 <= quality <= 100:
-            raise SystemExit("~camera_quality 必须在 [1,100]，当前 %d" % quality)
-        self.input_topic = input_topic
-        self._min_interval = 1.0 / fps
-        self._quality = quality
+        quality = self._norm_quality(quality)
+        if quality is None:
+            raise SystemExit("~camera_quality 须为 raw/std/smooth 或整数")
         self._log = log
-        self._cv2 = None      # 惰性导入，保持 --selftest 无 ROS/cv2 依赖
+        self._color_topic = color_topic
+        self._tag_topic = tag_topic
+        self._source = "color"          # color | tag
+        self._q = quality               # raw | std | smooth
+        self._fps = fps
+        self._min_interval = 1.0 / fps  # 回调线程读取；修改必须整体赋值
+        self._subscribe = subscribe or self._ros_subscribe
+        self._probe = probe or self._ros_probe
+        self._cv2 = None                # 惰性导入，直通路径不加载 OpenCV
         self._np = None
-        self._params = None
-        self._sub = None
-        self._viewers = 0
-        self._last_pub = 0.0
         self._lock = threading.Lock()
+        self._subs = []                 # 当前订阅句柄（attach/detach 维护）
+        self._mode = None               # compressed | raw（当前订阅侧）
+        self._prefer_raw = False        # 压缩静默回退后置 True
+        self._viewers = 0
         self._jpeg = b""
-        self._gen = 0         # 帧代号；HTTP 线程据此发现新帧
+        self._gen = 0                   # 帧代号；HTTP 线程据此发现新帧
+        self._last_pub = 0.0            # 回调线程专用，锁外读写
+        self._frames = collections.deque()   # (monotonic, bytes) 近 5s 统计
+        self._probe_cache = (0.0, None)
+        self._first_frame_deadline = None    # 压缩静默回退计时
 
+    # ---- 参数与探测 ----
+    @classmethod
+    def _norm_quality(cls, value):
+        if value in cls.QUALITY_CHOICES:
+            return value
+        try:                    # 兼容旧 ~camera_quality 整数参数：70 → std
+            return "std" if int(value) else None
+        except (TypeError, ValueError):
+            return None
+
+    def _ros_probe(self, topic):
+        """master 上 topic 是否有发布者（单槽 5s 缓存；无 master 视为无）。"""
+        now = time.time()
+        cached_t, cached = self._probe_cache
+        if cached is not None and now - cached_t < 5.0 and cached[0] == topic:
+            return cached[1]
+        ok = False
+        try:
+            import rosgraph.masterapi
+            pubs = rosgraph.masterapi.Master(
+                "bt_dash_probe").getSystemState()[0]
+            ok = any(name == topic for name, _ in pubs)
+        except Exception:  # noqa: BLE001 —— 离线/无 master
+            ok = False
+        self._probe_cache = (now, (topic, ok))
+        return ok
+
+    def _ros_subscribe(self, topic, callback, compressed):
+        import rospy
+        if compressed:
+            from sensor_msgs.msg import CompressedImage
+            return rospy.Subscriber(topic, CompressedImage, callback,
+                                    queue_size=1, buff_size=1 << 20)
+        from sensor_msgs.msg import Image
+        # 接收缓冲须显式给大：默认 256 KB 放不下一帧原始图像（约 1.2 MB）
+        return rospy.Subscriber(topic, Image, callback,
+                                queue_size=1, buff_size=4 << 20)
+
+    def _topic(self):
+        return self._tag_topic if self._source == "tag" else self._color_topic
+
+    # ---- 观看者生命周期 ----
+    def acquire(self):
+        log = None
+        with self._lock:
+            self._viewers += 1
+            if self._viewers == 1:
+                log = self._attach_locked()
+        if log:
+            self._log(log)
+
+    def release(self):
+        # 注意：Lock 不可重入。退订必须在本 with 块内一次完成，不得拆出
+        # 再入锁的子函数（2026-11-26 版把退订拆进 _unsubscribe() 再取锁，
+        # 第一次关闭即死锁并永久持锁，第二次打开的 acquire() 永远等不到
+        # 锁 → 请求无响应，表现为“关了再开没画面”）。
+        log = None
+        with self._lock:
+            self._viewers = max(0, self._viewers - 1)
+            if self._viewers == 0 and self._subs:
+                for sub in self._subs:
+                    sub.unregister()
+                self._subs = []
+                self._mode = None
+                self._prefer_raw = False
+                self._jpeg = b""
+                self._gen = 0
+                self._frames.clear()
+                log = "camera feed: 无人观看，退订 %s" % self._topic()
+        if log:
+            self._log(log)
+
+    def _attach_locked(self):
+        """按当前 source/quality 订阅（持锁调用；返回锁外日志文本）。"""
+        for sub in self._subs:
+            sub.unregister()
+        self._subs = []
+        topic = self._topic()
+        use_compressed = (not self._prefer_raw
+                          and self._probe(topic + "/compressed"))
+        if use_compressed:
+            self._subs.append(self._subscribe(topic + "/compressed",
+                                              self._on_compressed, True))
+            self._mode = "compressed"
+        else:
+            self._subs.append(self._subscribe(topic, self._on_raw, False))
+            self._mode = "raw"
+        self._jpeg = b""
+        self._gen = 0
+        self._frames.clear()
+        self._first_frame_deadline = time.monotonic() + 3.0
+        return "camera feed: 订阅 %s（%s，画质 %s）" % (
+            topic, "压缩" if use_compressed else "raw", self._q)
+
+    # ---- 帧回调（编码在锁外，结果在锁内整体赋值） ----
     def _ensure_cv2(self):
         if self._cv2 is None:
             import cv2
@@ -2576,41 +2999,37 @@ class CameraFeed:
             cv2.setNumThreads(1)
             self._cv2 = cv2
             self._np = numpy
-            self._params = [cv2.IMWRITE_JPEG_QUALITY, self._quality]
 
-    def acquire(self):
+    def _store(self, jpeg, now):
+        self._last_pub = now        # 限速判定在回调入口（_on_*），此处记账
         with self._lock:
-            self._viewers += 1
-            if self._viewers == 1:
-                self._subscribe()
+            self._jpeg = jpeg
+            self._gen += 1
+            self._frames.append((now, len(jpeg)))
+            while self._frames and now - self._frames[0][0] > 5.0:
+                self._frames.popleft()
 
-    def release(self):
-        # 注意：Lock 不可重入。退订必须在本 with 块内一次完成，不得拆出
-        # 再入锁的子函数（2026-11-26 版把退订拆进 _unsubscribe() 再取锁，
-        # 第一次关闭即死锁并永久持锁，第二次打开的 acquire() 永远等不到
-        # 锁 → 请求无响应，表现为“关了再开没画面”）。
-        with self._lock:
-            self._viewers = max(0, self._viewers - 1)
-            if self._viewers == 0 and self._sub is not None:
-                self._sub.unregister()
-                self._sub = None
-                self._jpeg = b""
-                self._gen = 0
-                self._log("camera feed: 无人观看，退订 %s" % self.input_topic)
-
-    def _subscribe(self):
-        import rospy
-        from sensor_msgs.msg import Image
-        self._ensure_cv2()
-        # rospy 默认接收缓冲 256 KB，放不下一帧原始图像（约 1.2 MB），必须显式给大。
-        self._sub = rospy.Subscriber(self.input_topic, Image, self._on_image,
-                                     queue_size=1, buff_size=4 << 20)
-        self._log("camera feed: 订阅 %s" % self.input_topic)
-
-    def _on_image(self, msg):
+    def _on_compressed(self, msg):
+        self._first_frame_deadline = None   # 已出帧，取消静默回退
         now = time.monotonic()
         if now - self._last_pub < self._min_interval:
-            return  # 限速
+            return  # 限速：丢弃在解码之前（标准/流畅档不为被丢帧付费）
+        if self._q == "raw":
+            self._store(bytes(msg.data), now)   # 设备 JPEG 原样转发
+            return
+        self._ensure_cv2()
+        buf = self._np.frombuffer(msg.data, self._np.uint8)
+        mat = self._cv2.imdecode(buf, self._cv2.IMREAD_COLOR)
+        if mat is None:
+            return
+        self._encode_store(mat, now)
+
+    def _on_raw(self, msg):
+        self._first_frame_deadline = None
+        now = time.monotonic()
+        if now - self._last_pub < self._min_interval:
+            return  # 限速：丢弃在解码之前
+        self._ensure_cv2()
         spec = self.CHANNELS.get(msg.encoding)
         if spec is None:
             return
@@ -2625,17 +3044,105 @@ class CameraFeed:
             mat = mat.reshape(msg.height, msg.width)
         if to_bgr:
             mat = self._cv2.cvtColor(mat, self._cv2.COLOR_RGB2BGR)
-        ok, encoded = self._cv2.imencode(".jpg", mat, self._params)
+        self._encode_store(mat, now)
+
+    def _encode_store(self, mat_bgr, now):
+        quality, scale = self.ENCODE[self._q]
+        params = [self._cv2.IMWRITE_JPEG_QUALITY, quality]
+        if scale:
+            mat_bgr = self._cv2.resize(mat_bgr, None, fx=scale, fy=scale,
+                                       interpolation=self._cv2.INTER_AREA)
+        ok, encoded = self._cv2.imencode(".jpg", mat_bgr, params)
         if not ok:
             return
+        self._store(encoded.tobytes(), now)
+
+    # ---- 运行时配置与守护 ----
+    def configure(self, source=None, fps=None, quality=None):
+        """运行时切换来源/帧率/画质。返回 (ok, msg, http_code)。"""
+        if source is not None and source not in ("color", "tag"):
+            return False, "来源须为 color/tag", 400
+        if fps is not None:
+            try:
+                fps = float(fps)
+            except (TypeError, ValueError):
+                return False, "帧率须为数值", 400
+            if fps not in self.FPS_CHOICES:
+                return False, "帧率须为 2/5/8/15", 400
+        if quality is not None:
+            quality = self._norm_quality(quality)
+            if quality is None:
+                return False, "画质须为 raw/std/smooth", 400
+        if source == "tag" and not self._probe(self._tag_topic):
+            return False, "tag 画面不可用（AprilTag 检测器未运行）", 409
+        log = None
         with self._lock:
-            self._jpeg = encoded.tobytes()
-            self._gen += 1
-        self._last_pub = now
+            if fps is not None:
+                self._fps = fps
+                self._min_interval = 1.0 / fps   # 整体赋值，不动 _last_pub
+            if quality is not None:
+                self._q = quality
+            src_changed = source is not None and source != self._source
+            if src_changed:
+                self._source = source
+                self._prefer_raw = False
+            if self._viewers > 0 and src_changed:
+                log = self._attach_locked()      # 同一 with 块内完成换订阅
+        if log:
+            self._log(log)
+        parts = []
+        if source is not None:
+            parts.append("来源={}".format(
+                "Tag 框图" if source == "tag" else "彩色"))
+        if quality is not None:
+            parts.append("画质={}".format({"raw": "原画", "std": "标准",
+                                           "smooth": "流畅"}[quality]))
+        if fps is not None:
+            parts.append("帧率={:g}fps".format(fps))
+        return True, "相机已切换：{}".format("，".join(parts)), 200
+
+    def check_source(self):
+        """1s 守护：tag 源检测器消失切回彩色；压缩静默回退 raw。"""
+        log = None
+        with self._lock:
+            if self._viewers == 0:
+                return
+            silent = (self._mode == "compressed"
+                      and self._first_frame_deadline is not None
+                      and time.monotonic() > self._first_frame_deadline)
+            if silent and not self._prefer_raw:
+                self._prefer_raw = True
+                log = self._attach_locked()
+            elif (self._source == "tag" and not silent
+                  and not self._probe(self._tag_topic)):
+                self._source = "color"
+                self._prefer_raw = False
+                log = self._attach_locked()
+        if log:
+            self._log(log)
 
     def latest(self):
         with self._lock:
             return self._jpeg, self._gen
+
+    def view(self):
+        with self._lock:
+            viewers = self._viewers
+            frames = list(self._frames)
+            mode, source, q, fps = self._mode, self._source, self._q, self._fps
+        now = time.monotonic()
+        recent = [(t, n) for t, n in frames if now - t <= 5.0]
+        how = {None: "未订阅",
+               "compressed": "直通" if q == "raw" else "压缩转码",
+               "raw": "raw 编码"}[mode]
+        return {
+            "source": source, "quality": q, "fps_cap": fps,
+            "mode": mode, "how": how, "topic": self._topic(),
+            "viewers": viewers,
+            "measured_fps": round(len(recent) / 5.0, 1),
+            "kbps": round(sum(n for _, n in recent) / 5.0 / 1024.0, 1),
+            "tag_available": self._probe(self._tag_topic),
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -2678,7 +3185,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(503, {"ok": False, "msg": "core unavailable"})
                 return
             self._json(200, {"server_now": time.time(),
-                             "sys": self.core.sysmon.view()})
+                             "sys": self.core.sysmon.view(),
+                             "camera": (Handler.camera.view()
+                                        if Handler.camera else None)})
         elif path == "/joy.json":
             if self.joy is None:
                 self._json(503, {"ok": False, "msg": "joy unavailable"})
@@ -2733,7 +3242,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         if path not in ("/joy", "/mode", "/gripper", "/sim", "/lora_tx",
-                        "/lora_cfg", "/remote_auto", "/mode_sim"):
+                        "/lora_cfg", "/remote_auto", "/mode_sim",
+                        "/camera_cfg"):
             self.send_error(404, "not found")
             return
         body, err = self._body()
@@ -2807,6 +3317,15 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = self.core.auto.set_auto(not self.core.auto.auto_on)
             self._json(200, {"ok": ok, "msg": msg})
             return
+        if path == "/camera_cfg":
+            if Handler.camera is None:
+                self._json(503, {"ok": False, "msg": "camera unavailable"})
+                return
+            ok, msg, code = Handler.camera.configure(
+                source=body.get("source"), fps=body.get("fps"),
+                quality=body.get("quality"))
+            self._json(code, {"ok": ok, "msg": msg})
+            return
 
     def log_message(self, *args):   # 静默访问日志
         pass
@@ -2861,9 +3380,12 @@ def run():
     Handler.core = core
     Handler.joy = JoyLink(joy_pub, log=rospy.loginfo)
     Handler.camera = CameraFeed(
-        input_topic=rospy.get_param("~camera_topic", "/camera/color/image_raw"),
+        color_topic=rospy.get_param("~camera_topic",
+                                    "/camera/color/image_raw"),
+        tag_topic=rospy.get_param("~tag_image_topic",
+                                  "/xiaolan/tag_detections_image"),
         fps=float(rospy.get_param("~camera_fps", 8.0)),
-        quality=int(rospy.get_param("~camera_quality", 70)),
+        quality=rospy.get_param("~camera_quality", "raw"),
         log=rospy.loginfo)
 
     def on_bt_state(msg):
@@ -2882,6 +3404,8 @@ def run():
     rospy.Subscriber(LORA_STATUS_TOPIC, String, on_lora_status, queue_size=5)
     rospy.Subscriber(REMOTE_CMD_TOPIC, RemoteCmd, on_remote_cmd, queue_size=5)
     rospy.Timer(rospy.Duration(0.5), lambda _e: Handler.joy.watchdog())
+    rospy.Timer(rospy.Duration(1.0),
+                lambda _e: Handler.camera.check_source())
 
     if lora_mode in ("pty", "topic"):
         core.lora.set_mode(lora_mode)
@@ -3244,6 +3768,126 @@ def selftest():
     mon.stop()
     print("[OK] SysMonitor 资源采样（CPU/内存/温度/磁盘/看板进程）")
 
+    # 8c. CameraFeed：直通字节一致/限速/转码尺寸/raw 回退/configure/tag 守护
+    class _FakeSub:
+        def __init__(self):
+            self.unregistered = False
+
+        def unregister(self):
+            self.unregistered = True
+
+    class _CMsg:                       # CompressedImage 替身
+        def __init__(self, data):
+            self.data = data
+
+    def make_camera(probe_fn):
+        subs = []
+
+        def subscribe(topic, cb, compressed):
+            sub = _FakeSub()
+            subs.append({"topic": topic, "cb": cb, "compressed": compressed,
+                         "sub": sub})
+            return sub
+
+        cam = CameraFeed("/cam/image_raw", "/tag/image", fps=8.0,
+                         quality="raw", log=lambda m: None,
+                         subscribe=subscribe, probe=probe_fn)
+        return cam, subs
+
+    try:
+        import cv2 as _cv2
+        import numpy as _np
+        have_cv2 = True
+    except ImportError:
+        have_cv2 = False
+
+    cam, subs = make_camera(lambda t: t.endswith("/compressed"))
+    cam.acquire()
+    assert subs[0]["topic"] == "/cam/image_raw/compressed"
+    assert subs[0]["compressed"] is True
+    payload = b"\xff\xd8FAKEJPEG\xff\xd9"
+    subs[0]["cb"](_CMsg(payload))
+    assert cam.latest()[0] == payload             # 原画直通：字节一致
+    for _ in range(5):
+        subs[0]["cb"](_CMsg(payload))             # 同一瞬时多帧 → 限速
+    assert cam.latest()[1] == 1
+    v = cam.view()
+    assert v["source"] == "color" and v["mode"] == "compressed"
+    assert v["how"] == "直通" and v["viewers"] == 1
+    assert cam.configure(fps=7)[0] is False       # 非法帧率
+    assert cam.configure(quality="zzz")[0] is False
+    ok, msg, code = cam.configure(source="tag")
+    assert ok is False and code == 409 and "未运行" in msg
+    cam.release()
+    assert subs[-1]["sub"].unregistered
+
+    if have_cv2:
+        img8 = _np.zeros((480, 848, 3), _np.uint8)
+        okj, jpg = _cv2.imencode(".jpg", img8)
+        assert okj
+        cam, subs = make_camera(lambda t: t.endswith("/compressed"))
+        cam.acquire()
+        cam.configure(quality="std")
+        subs[0]["cb"](_CMsg(jpg.tobytes()))
+        dec = _cv2.imdecode(
+            _np.frombuffer(cam.latest()[0], _np.uint8), _cv2.IMREAD_COLOR)
+        assert dec.shape[:2] == (480, 848)        # 标准：原尺寸重编码
+        cam.configure(quality="smooth")
+        time.sleep(0.13)                          # 越过 8fps 限速窗口
+        subs[0]["cb"](_CMsg(jpg.tobytes()))
+        dec = _cv2.imdecode(
+            _np.frombuffer(cam.latest()[0], _np.uint8), _cv2.IMREAD_COLOR)
+        assert dec.shape[:2] == (240, 424)        # 流畅：半尺寸
+        cam.release()
+
+        # raw 回退：compressed 无发布者 → 订 raw 并编码
+        cam2, subs2 = make_camera(lambda t: t == "/tag/image")
+        cam2.acquire()
+        assert subs2[0]["topic"] == "/cam/image_raw"
+        assert subs2[0]["compressed"] is False
+        assert cam2.view()["how"] == "raw 编码"
+        img = _np.full((60, 80, 3), 128, _np.uint8)
+
+        class _RMsg:
+            encoding = "rgb8"
+            height, width, step = 60, 80, 240
+            data = img.tobytes()
+
+        subs2[0]["cb"](_RMsg())
+        assert cam2.latest()[1] == 1
+        dec = _cv2.imdecode(
+            _np.frombuffer(cam2.latest()[0], _np.uint8), _cv2.IMREAD_COLOR)
+        assert dec.shape[:2] == (60, 80)
+        ok, _, _ = cam2.configure(source="tag")   # 检测器在跑 → 允许
+        assert ok
+        cam2.release()
+
+    # 压缩静默回退：有发布者但 3s 无帧 → check_source 切 raw
+    cam3, subs3 = make_camera(lambda t: t.endswith("/compressed"))
+    cam3.acquire()
+    assert subs3[0]["compressed"] is True
+    cam3._first_frame_deadline = time.monotonic() - 1.0   # 伪造已超时
+    cam3.check_source()
+    assert subs3[-1]["topic"] == "/cam/image_raw"
+    assert cam3._prefer_raw is True
+    cam3.release()
+
+    # tag 守护：查看中检测器下线 → 自动切回彩色
+    probe_state = {"/cam/image_raw/compressed": True,
+                   "/tag/image": True, "/tag/image/compressed": True}
+    cam4, subs4 = make_camera(lambda t: probe_state.get(t, False))
+    cam4.acquire()
+    ok, _, _ = cam4.configure(source="tag")
+    assert ok and subs4[-1]["topic"] == "/tag/image/compressed"
+    cam4._first_frame_deadline = None                     # 已出帧
+    del probe_state["/tag/image"]
+    cam4.check_source()
+    assert cam4.view()["source"] == "color"
+    assert subs4[-1]["topic"] == "/cam/image_raw/compressed"
+    cam4.release()
+    print("[OK] CameraFeed 直通/限速/转码/raw 回退/configure/tag 守护"
+          + ("" if have_cv2 else "（cv2 缺失，转码用例跳过）"))
+
     # 9. HTTP 往返：页面标记 + state.json + POST 各端点 + 坏请求
     try:
         from grasp_hexapod_msgs.msg import EncoderState  # noqa: F401
@@ -3258,6 +3902,8 @@ def selftest():
     core2.modes._caller = fake_caller
     Handler.core = core2
     Handler.joy = JoyLink(_FakeJoyPub(), make_msg=lambda a, b: (list(a), list(b)))
+    cam_http, cam_http_subs = make_camera(lambda t: False)  # tag 不可用
+    Handler.camera = cam_http
     core2.sysmon.sample()              # 一拍填充资源数据（CPU 差分需第二拍）
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = httpd.server_address[1]
@@ -3267,6 +3913,9 @@ def selftest():
         for path, marks in (
                 ("/", ["viewBt", "sideCol", "sideA", "sideB", "mainLayout",
                        "camCard", "camBtn", "camZoom", "camOverlay", "camera.mjpg",
+                       "camCtrl", "data-cam-src", "data-cam-q", "data-cam-fps",
+                       "renderCamera", "camera_cfg", "eventLog", "data-logf",
+                       "simBadge", "treeCard", "modeCard", "simCard",
                        "modeGrid", "data-gripper", "viewJoy",
                        "makeStick", "data-sim-toggle", "data-sim-once",
                        "data-op", "autoSw", "loraLinkCard",
@@ -3286,11 +3935,15 @@ def selftest():
                                                 timeout=5).read().decode("utf-8"))
         assert st2["sys"]["mem_pct"] > 0 and st2["sys"]["self_rss_mb"] > 0
         assert st2["sys"]["disk_pct"] > 0
-        try:   # selftest 未注入 CameraFeed，拉流端点应 503
+        assert st2["camera"] is not None and st2["camera"]["fps_cap"] == 8.0
+        Handler.camera = None
+        try:   # 无 CameraFeed 时拉流端点应 503
             urllib.request.urlopen(base + "/camera.mjpg", timeout=5).read()
             raise AssertionError("无 CameraFeed 时 /camera.mjpg 应 503")
         except urllib.error.HTTPError as err:
             assert err.code == 503
+        finally:
+            Handler.camera = cam_http
 
         def _post(path_, payload):
             req = urllib.request.Request(
@@ -3324,6 +3977,12 @@ def selftest():
         assert resp["ok"]
         resp = _post("/lora_cfg", {"mode": "off"})
         assert resp["ok"] and core2.lora.mode == "off"
+        resp = _post("/camera_cfg", {"fps": 5})
+        assert resp["ok"] and cam_http._fps == 5.0
+        resp = _post("/camera_cfg", {"fps": 7})
+        assert resp.get("__code__") == 400 and not resp.get("ok")
+        resp = _post("/camera_cfg", {"source": "tag"})
+        assert resp.get("__code__") == 409 and not resp.get("ok")
 
         req = urllib.request.Request(
             base + "/joy", data=json.dumps(
@@ -3344,6 +4003,7 @@ def selftest():
         httpd.shutdown()
         httpd.server_close()
         core2.lora.shutdown()
+        Handler.camera = None
 
     # 10. JoyLink：透传/停报补零/空闲停发（沿用 v1 语义）
     joy_pub = _FakeJoyPub()

@@ -256,6 +256,47 @@ TEST(KneeSagComp, SetModeClearsOffset) {
   for (double value : controller.approach_mode.kneeSagOffset()) EXPECT_EQ(value, 0.0);
 }
 
+// setMode 必须同时丢弃"上一帧覆盖"：行走中切出再切回 approach，若第一帧被拒绝，
+// 重复发出的应是当时的 q_des，而不是切出前的旧行走姿态。
+TEST(KneeSagComp, SetModeDropsStaleOverride) {
+  g::GraspController controller(kDt, false, false, t::goldenPaths());
+  configure(&controller, true, 0.5, 3.0);
+  g::JointAngles q = g::makeQStand();
+  controller.resetToStand(q);
+  std::vector<Frame> log;
+  run(&controller, &q, Eigen::Vector4d::Zero(), kWarmupFrames, &log);
+  run(&controller, &q, Eigen::Vector4d(0.0, 0.20, 0.0, 0.0), 40, &log);
+  ASSERT_TRUE(controller.approach_mode.gait_started);
+  const g::JointAngles stale = controller.q_des;  // 切出前的行走姿态（last override 有效）
+  for (int leg = 0; leg < g::kLegCount; ++leg) {
+    ASSERT_TRUE(controller.joint_override[leg].has_value()) << "leg " << leg;
+  }
+  controller.setMode(g::GraspController::kClimb);
+  controller.setMode(g::GraspController::kApproach);
+  // 切回后 q_des 与旧行走姿态不同（例如期间别的模式推进过）。
+  const g::JointAngles hold = g::makeQStand();
+  controller.q_des = hold;
+  ASSERT_GT(std::abs(stale[0][0] - hold[0][0]) + std::abs(stale[0][1] - hold[0][1]) +
+                std::abs(stale[2][1] - hold[2][1]) + std::abs(stale[3][1] - hold[3][1]),
+            1e-3);
+  // 第一帧即被拒绝（pv 边界不足 3 点，commitCandidate 返回 false）。
+  controller.approach_mode.approach_plan.active = true;
+  g::NavigationState navigation;
+  navigation.valid = true;
+  navigation.landing_confirmed = true;
+  controller.update(stale, Eigen::Vector4d(0.0, 0.20, 0.0, 0.0), &navigation);
+  ASSERT_TRUE(controller.approach_mode.approach_plan.failed);
+  double stale_distance = 0.0;
+  for (int leg = 0; leg < g::kLegCount; ++leg) {
+    if (!controller.joint_override[leg].has_value()) continue;
+    EXPECT_TRUE((controller.joint_override[leg]->array() == hold[leg].array()).all())
+        << "leg " << leg << " override must be the q_des at switch-back, not the stale walk pose";
+    stale_distance = std::max(stale_distance,
+                              (*controller.joint_override[leg] - stale[leg]).cwiseAbs().maxCoeff());
+  }
+  EXPECT_GT(stale_distance, 1e-3);
+}
+
 // 提交被拒绝的帧（这里用已失败的导航守卫：pv 边界不足 3 点，commitCandidate 返回 false）
 // 重复发出上一帧目标，补偿量必须保持不变，而不是继续向新目标推进。
 TEST(KneeSagComp, RejectedFrameHoldsOffset) {
@@ -378,8 +419,6 @@ TEST(KneeSagComp, GaitTimingSetterRejectsInvalid) {
   EXPECT_EQ(unchanged.swing_frames, 12);
   EXPECT_EQ(unchanged.transfer_frames, 1);
   // 此时步态已起步：拒绝修改。
-  ASSERT_TRUE(mode.gait_started || mode.transfer_active_);
-  if (mode.gait_started) {
-    EXPECT_FALSE(mode.setGaitTiming(0.50, 2.0 / 30.0));
-  }
+  ASSERT_TRUE(mode.gait_started);
+  EXPECT_FALSE(mode.setGaitTiming(0.50, 2.0 / 30.0));
 }

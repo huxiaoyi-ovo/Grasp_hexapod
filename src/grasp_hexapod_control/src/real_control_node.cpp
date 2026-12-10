@@ -571,6 +571,7 @@ void RealControlNode::configureWalkTuning(ros::NodeHandle& pnh) {
         !(guard.envelope >= 4.0 / rate_hz_ && guard.envelope <= 1.0) ||
         guard.lag_frames < 1 || guard.lag_frames > 10 ||
         !(guard.fault_error > 0.0 && guard.fault_error <= 1.0) ||
+        !(guard.fault_error < guard.envelope) ||
         guard.fault_frames < 1 || guard.fault_frames > 30 ||
         guard.stall_window_frames < 5 || guard.stall_window_frames > 90 ||
         guard.stall_max_lag_frames < 0 ||
@@ -607,7 +608,7 @@ void RealControlNode::configureWalkTuning(ros::NodeHandle& pnh) {
   // 步态时序（默认 0.40 s 摆动 + 1 帧交接，与 C++/Python 默认一致）；起步前设置。
   {
     const double phase_duration = pnh.param("walk_phase_duration", 0.40);
-    const double transfer_duration = pnh.param("walk_transfer_duration", 1.0 / 30.0);
+    const double transfer_duration = pnh.param("walk_transfer_duration", controller_->dt);
     if (!controller_->approach_mode.setGaitTiming(phase_duration, transfer_duration)) {
       throw ConfigError("walk_phase_duration must be in [0.30, 0.60] and "
                         "walk_transfer_duration in [controller dt, 0.10]");
@@ -1088,6 +1089,7 @@ void RealControlNode::handleWalkTrackingFault(
             "last lagged error %.3f rad; holding",
             controller_->walk_guard.fault_error, controller_->walk_guard.fault_frames,
             controller_->last_walk_tracking_error);
+  controller_->approach_mode.cancelAutonomousApproach("walk tracking fault");
   if (state_ == MachineState::Running) {
     state_ = MachineState::Hold;
     command_.setZero();
@@ -1502,6 +1504,12 @@ void RealControlNode::startBtRequest(BtRequest& request, const JointAngles& q_cu
     return;
   }
   const std::string mode = request.mode;
+  if (mode != "home" && (state_ == MachineState::Resetting || controller_->reset_active)) {
+    // 回正（B 或 BT home）进行中：回正第 1 帧已清掉 walk_guard_fault，若此时放行
+    // 其它模式会中断回正（与 bt_control_node tryStartCall 对 Resetting 的处理一致）。
+    // started 保持 false；回正完成后 startBtRequest 每帧被再次调用，自然进入。
+    return;
+  }
   request.started = true;
   command_.setZero();
   manual_override_ = false;
@@ -1927,6 +1935,7 @@ void RealControlNode::step() {
   if (!feedback_ready) {
     // B 已经被转换为 RESETTING 状态，即使反馈暂时不可用也不会丢失。
     processButtons(button_presses, false, q_cur_snapshot);
+    controller_->clearWalkGuardHistory();
     holdMotion("joint feedback lost");
     ROS_WARN_THROTTLE(
         1.0, "Waiting for valid 18-DOF feedback: %s",

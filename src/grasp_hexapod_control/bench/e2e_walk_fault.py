@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """伪硬件端到端：run_real_cpp + 伪舵机(3帧延迟 + 2.5rad/s限速) + /joy 注入。
-场景 a 正常行走无误报；b rm 膝卡死触发失步并冻结，A/X 不能恢复；c 解除后 B 回站再走。
+场景 a 正常行走无误报；b rm 膝卡死触发失步并冻结，A/X 不能恢复；c 解除后 B 回站再走；
+d 再次失步 -> 按 B 回正中途（B 后 0.3 s）发 BT walk：回正完成前 BT walk 不得启动（不打断回正），完成后才启动。
 
 用法（需先 ./build_release.sh --pkg grasp_hexapod_control；用系统 python，conda 没有 rospkg）：
     /usr/bin/python3 src/grasp_hexapod_control/bench/e2e_walk_fault.py [工作目录]
@@ -33,7 +34,11 @@ node = subprocess.Popen(
     stdout=open(NODE_LOG, "w"), stderr=subprocess.STDOUT, env=env, preexec_fn=os.setsid)
 
 sys.path.insert(0, "/opt/ros/noetic/lib/python3/dist-packages")
+sys.path.insert(0, f"{REPO}/devel/lib/python3/dist-packages")
+import threading
 import rospy
+from grasp_hexapod_msgs.msg import RemoteCmd
+from grasp_hexapod_msgs.srv import SwitchMode
 from sensor_msgs.msg import JointState, Joy
 from std_msgs.msg import Float64MultiArray
 
@@ -54,6 +59,8 @@ def cb(i, msg):
 for i, l in enumerate(LEGS):
     rospy.Subscriber(f"/{l}_des", Float64MultiArray, lambda m, i=i: cb(i, m), queue_size=1)
 joy_pub = rospy.Publisher("/joy", Joy, queue_size=1)
+remote_pub = rospy.Publisher("/grasp_hexapod/remote_cmd", RemoteCmd, queue_size=1)
+remote_mode = None  # 非 None 时每帧发布遥控语义命令（BT walk 靠它保持，否则 walk 立即收尾）
 
 stuck = False
 stuck_val = None
@@ -91,6 +98,10 @@ def tick():
     j.axes = list(axes)
     j.buttons = b
     joy_pub.publish(j)
+    if remote_mode is not None:
+        r = RemoteCmd()
+        r.mode = remote_mode
+        remote_pub.publish(r)
     des_log.append((time.time(), latest_des.copy()))
     dt = DT - (time.time() - t0)
     if dt > 0:
@@ -186,6 +197,52 @@ try:
     sp = span_since(tc); check("c3 forward 2s des changes", sp > 0.05, f"span={sp:.3f}rad")
     axes[1] = 0.0; run(0.5)
     check("c4 no new fault", log_text().count("Walk tracking fault") == 1)
+
+    # d: 再次失步 -> 解除卡死 -> B 回正；回正中途（B 后 0.3 s）发 BT walk。
+    # 判据：BT walk 若在回正中启动（修复前），状态变 Running，回正在 Running 分支里走完，
+    # 不会再打印 "Stand initialization complete"；修复后请求保持 started=false，回正完成
+    # （该日志出现）后下一帧才启动。启动后再用摇杆前推，目标变化即证明 walk 在跑。
+    axes[1] = 1.0
+    stuck_val = pos[5][1].copy(); stuck = True
+    ok = wait_log("Walk tracking fault", 2, 3.0)
+    check("d1 second fault", ok)
+    axes[1] = 0.0
+    run(0.5)
+    stuck = False
+    n_init = log_text().count("Stand initialization complete")
+    press[1] = 3
+    run(0.3)
+    bt_out = {}
+    def call_walk():
+        try:
+            rospy.wait_for_service("/grasp_hexapod/switch_mode", timeout=5.0)
+            resp = rospy.ServiceProxy("/grasp_hexapod/switch_mode", SwitchMode)("walk")
+            bt_out["resp"] = (resp.success, resp.message)
+        except Exception as exc:  # noqa: BLE001
+            bt_out["err"] = repr(exc)
+    remote_mode = "walk"
+    bt_thread = threading.Thread(target=call_walk, daemon=True)
+    bt_thread.start()
+    run(0.3)
+    check("d2 BT walk called mid-reset (reset not finished yet)",
+          log_text().count("Stand initialization complete") == n_init and bt_thread.is_alive())
+    ok = wait_log("Stand initialization complete", n_init + 1, 20)
+    check("d3 reset completes despite BT walk request", ok)
+    check("d3b BT walk still pending (service blocking), no new fault",
+          bt_thread.is_alive() and log_text().count("Walk tracking fault") == 2)
+    run(0.5)
+    td = time.time()
+    axes[1] = 1.0; run(2.0)
+    sp = span_since(td)
+    check("d4 BT walk started after reset (forward moves des)", sp > 0.05 and bt_thread.is_alive(),
+          f"span={sp:.3f}rad")
+    axes[1] = 0.0
+    remote_mode = "idle"
+    run(1.0)
+    bt_thread.join(timeout=3.0)
+    check("d5 BT walk ended by remote idle", not bt_thread.is_alive() and bt_out.get("resp", (False,))[0],
+          f"{bt_out}")
+    check("d6 no latched-warn spam / no extra fault", log_text().count("Walk tracking fault") == 2)
 finally:
     time.sleep(0.3)
     for p in (node, core):

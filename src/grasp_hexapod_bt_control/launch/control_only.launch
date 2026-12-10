@@ -45,12 +45,16 @@
   <arg name="axis_right_scale" default="-1.0"/>
   <arg name="axis_forward_scale" default="1.0"/>
   <arg name="axis_yaw_scale" default="1.0"/>
-  <!-- 速度上限与步态内部 max_foot_planar_speed=0.20 对齐：max_yaw_rate=1.03 =
-       max_linear_speed/foot_radius (0.20/0.194，站立位形足端半径)，两节点共用本值。
+  <!-- 速度上限与步态内部 max_foot_planar_speed=0.20 对齐：max_yaw_rate=0.955 =
+       0.20 / 0.2095（Q_STAND 平均足端半径，与 RealControlNode 计算一致），两节点共用本值。
        高于 0.20 的指令会被步态限幅，不会更快。 -->
   <arg name="max_linear_speed" default="0.20"/>
   <!-- 行走跟踪守卫：false 恢复旧的"相对反馈"单帧限幅（关节约 1.2 rad/s 上限）。 -->
   <arg name="walk_tracking_guard" default="true"/>
+  <!-- 守卫失步/包络参数：fault_error 必须小于 envelope（目标被包络钳在反馈 ±envelope 内，
+       二者相等时静止卡死的延迟对齐判据永远不成立；节点会拒绝 fault_error >= envelope）。 -->
+  <arg name="walk_guard_fault_error" default="0.35"/>
+  <arg name="walk_guard_envelope" default="0.40"/>
   <!-- 支撑腿膝关节负载下垂前馈（默认关闭）：ref_deg=三足支撑中腿实测下垂角，gain=欠补偿比例。 -->
   <arg name="walk_knee_sag_comp" default="false"/>
   <arg name="walk_knee_sag_ref_deg" default="3.0"/>
@@ -59,7 +63,7 @@
        交接时长默认 1 帧（0.0333 s）。上机若横移/斜走落地有冲击，可先 walk_transfer_duration:=0.0667（2 帧）。 -->
   <arg name="walk_phase_duration" default="0.40"/>
   <arg name="walk_transfer_duration" default="0.0333"/>
-  <arg name="max_yaw_rate" default="1.03"/>
+  <arg name="max_yaw_rate" default="0.955"/>
   <arg name="remote_rate_hz" default="30.0"/>
   <!-- false = 不启动遥控节点（只留 joy_node）。motion_diag.py 等自动测试用：
        避免遥控节点空闲时往 /cmd_vel 发零速度，以及 X/Y/LB/START 在测试中触发攀爬/对接。 -->
@@ -154,6 +158,8 @@
     <param name="max_linear_speed" value="$(arg max_linear_speed)"/>
     <param name="max_yaw_rate" value="$(arg max_yaw_rate)"/>
     <param name="walk_tracking_guard" value="$(arg walk_tracking_guard)"/>
+    <param name="walk_guard_fault_error" value="$(arg walk_guard_fault_error)"/>
+    <param name="walk_guard_envelope" value="$(arg walk_guard_envelope)"/>
     <param name="walk_knee_sag_comp" value="$(arg walk_knee_sag_comp)"/>
     <param name="walk_knee_sag_ref_deg" value="$(arg walk_knee_sag_ref_deg)"/>
     <param name="walk_knee_sag_gain" value="$(arg walk_knee_sag_gain)"/>

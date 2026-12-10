@@ -34,6 +34,10 @@
   <arg name="max_vertical_speed" default="0.02"/>
   <!-- 行走跟踪守卫：false 恢复旧的"相对反馈"单帧限幅（关节约 1.2 rad/s 上限）。 -->
   <arg name="walk_tracking_guard" default="true"/>
+  <!-- 守卫失步/包络参数：fault_error 必须小于 envelope（目标被包络钳在反馈 ±envelope 内，
+       二者相等时静止卡死的延迟对齐判据永远不成立；节点会拒绝 fault_error >= envelope）。 -->
+  <arg name="walk_guard_fault_error" default="0.35"/>
+  <arg name="walk_guard_envelope" default="0.40"/>
   <!-- 支撑腿膝关节负载下垂前馈（默认关闭）：ref_deg=三足支撑中腿实测下垂角，gain=欠补偿比例。 -->
   <arg name="walk_knee_sag_comp" default="false"/>
   <arg name="walk_knee_sag_ref_deg" default="3.0"/>
@@ -126,6 +130,8 @@
     <param name="max_linear_speed" value="$(arg max_linear_speed)"/>
     <param name="max_vertical_speed" value="$(arg max_vertical_speed)"/>
     <param name="walk_tracking_guard" value="$(arg walk_tracking_guard)"/>
+    <param name="walk_guard_fault_error" value="$(arg walk_guard_fault_error)"/>
+    <param name="walk_guard_envelope" value="$(arg walk_guard_envelope)"/>
     <param name="walk_knee_sag_comp" value="$(arg walk_knee_sag_comp)"/>
     <param name="walk_knee_sag_ref_deg" value="$(arg walk_knee_sag_ref_deg)"/>
     <param name="walk_knee_sag_gain" value="$(arg walk_knee_sag_gain)"/>

@@ -1,4 +1,7 @@
 <launch>
+  <!-- 注意：本入口启动 RingControlNode，未接行走跟踪守卫、膝补偿、步态时序参数
+       （walk_guard_* / walk_knee_sag_* / walk_phase_duration 等），实机行走统一用
+       run_real_cpp.launch。 -->
   <!-- 独立圆环C++链路：joy -> run_real_ring_cpp（含圆环识别线程）-> C++ Servo。
        不启动Python控制/感知节点、AprilTag或image_proc；原run_real_cpp.launch保持独立。 -->
 

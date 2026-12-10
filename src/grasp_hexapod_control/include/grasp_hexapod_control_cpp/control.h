@@ -176,7 +176,10 @@ class GraspController {
     double rate_limit = 4.0;    // rad/s，相对上一帧目标
     double envelope = 0.40;     // rad，|q_des - q_cur| 上限（卡腿时的最大顶力误差）
     int lag_frames = 4;         // 延迟对齐帧数（实测闭环滞后 112–124 ms ≈ 3.5 帧）
-    double fault_error = 0.40;  // rad；仿真正常行走 ≤ 0.22（舵机 1.5 rad/s 时），负载下垂再加 ~0.13
+    // rad；必须 < envelope：lag_error = |q_cur - q_des[k-lag]|，而 q_des 被包络钳在
+    // |q_des - q_cur| <= envelope，二者相等时严格 ">" 判据对静止卡死永假。
+    // 仿真正常行走 ≤ 0.22（舵机 1.5 rad/s 时），负载下垂再加 ~0.13。
+    double fault_error = 0.35;
     int fault_frames = 6;       // 连续 0.2 s
     // 卡死：最近 stall_window_frames 帧的反馈摆幅 < stall_ratio × 同窗口内
     // "至少 stall_max_lag_frames 帧前"那段目标的摆幅（且后者 > stall_min_motion）。

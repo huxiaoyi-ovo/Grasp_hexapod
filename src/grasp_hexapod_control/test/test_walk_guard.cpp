@@ -144,6 +144,28 @@ TEST(WalkGuard, StuckHipOrKneeFaultsAndReleases) {
   }
 }
 
+TEST(WalkGuard, StaticStallTripsLagFaultQuickly) {
+  // 反馈固定不动（卡死）时，延迟对齐判据（|q_cur - q_des[k-lag]| > fault_error 连续
+  // fault_frames 帧）必须在 15 帧（0.5 s）内触发：目标被包络钳在反馈 ±envelope 内，
+  // fault_error 必须 < envelope，否则严格 ">" 永假，只能等 ~1 s 的卡死窗口判据。
+  const int leg = 0, joint = 2, after = 98;  // 起步后在摆动相中固定的关节（新 9 帧 / 旧 26 帧）
+  {
+    g::GraspController controller(kDt, false, false, t::goldenPaths());
+    ASSERT_LT(controller.walk_guard.fault_error, controller.walk_guard.envelope);
+    const WalkStats stats = walkWithDelay(true, 4, 8.0, leg, joint, after, &controller);
+    ASSERT_TRUE(stats.fault);
+    EXPECT_GE(stats.fault_frame, after);
+    EXPECT_LE(stats.fault_frame - after, 15);
+  }
+  {
+    // 对照：fault_error == envelope（旧默认 0.40）时延迟对齐判据不可能触发，晚于 15 帧才失步。
+    g::GraspController controller(kDt, false, false, t::goldenPaths());
+    controller.walk_guard.fault_error = controller.walk_guard.envelope;
+    const WalkStats stats = walkWithDelay(true, 4, 8.0, leg, joint, after, &controller);
+    EXPECT_TRUE(!stats.fault || stats.fault_frame - after > 15);
+  }
+}
+
 TEST(WalkGuard, HoldPauseThenResumeDoesNotFault) {
   // 壳层 HOLD 租约：update 暂停 20 帧（舵机追上冻结目标），恢复时清历史后继续走，不误报。
   g::GraspController controller(kDt, false, false, t::goldenPaths());

@@ -348,6 +348,7 @@ BtControlNode::BtControlNode(ros::NodeHandle& nh, ros::NodeHandle& pnh)
         !(guard.envelope >= 4.0 / rate_hz_ && guard.envelope <= 1.0) ||
         guard.lag_frames < 1 || guard.lag_frames > 10 ||
         !(guard.fault_error > 0.0 && guard.fault_error <= 1.0) ||
+        !(guard.fault_error < guard.envelope) ||
         guard.fault_frames < 1 || guard.fault_frames > 30 ||
         guard.stall_window_frames < 5 || guard.stall_window_frames > 90 ||
         guard.stall_max_lag_frames < 0 ||
@@ -384,7 +385,7 @@ BtControlNode::BtControlNode(ros::NodeHandle& nh, ros::NodeHandle& pnh)
   // 步态时序（默认 0.40 s 摆动 + 1 帧交接，与 C++/Python 默认一致）；起步前设置。
   {
     const double phase_duration = pnh.param("walk_phase_duration", 0.40);
-    const double transfer_duration = pnh.param("walk_transfer_duration", 1.0 / 30.0);
+    const double transfer_duration = pnh.param("walk_transfer_duration", controller_->dt);
     if (!controller_->approach_mode.setGaitTiming(phase_duration, transfer_duration)) {
       throw ConfigError("walk_phase_duration must be in [0.30, 0.60] and "
                         "walk_transfer_duration in [controller dt, 0.10]");
@@ -906,6 +907,7 @@ void BtControlNode::step() {
   reportVisualLoop(ros::WallTime::now().toSec(), feedback_stamp_snapshot);
   phase1_feedback_ready_ = feedback_ready;
   if (!feedback_ready) {
+    controller_->clearWalkGuardHistory();
     holdMotion("joint feedback lost");
     if (visual_guidance_enabled_) {
       {

@@ -88,8 +88,9 @@ class ApproachMode {
   };
   KneeSagComp knee_sag_comp;
   const std::array<double, 6>& kneeSagOffset() const { return knee_sag_offset_; }
-  // 切换模式时清零补偿量（不动其它覆盖状态）。
-  void clearKneeSagOffset() { knee_sag_offset_.fill(0.0); }
+  // 清空关节覆盖状态（上一帧覆盖、摆动覆盖标记、下垂补偿量），并撤销本模式发出的
+  // 关节覆盖；回正前后与 setMode 切换模式时调用，避免旧行走姿态在切回后被复用。
+  void clearOverrideState();
   // 步态时序：摆动相 [0.30, 0.60] s，共同支撑 [dt-0.1ms, 0.10] s（量化为整数控制帧）。
   // 已起步或参数非法返回 false 且不改动；须在 initFromController 之后、起步之前调用。
   bool setGaitTiming(double phase_duration, double transfer_duration);
@@ -133,8 +134,6 @@ class ApproachMode {
   // 第 leg 腿相位 u 的关节角与关节速度（膝关节叠加抬腿鼓包）。
   void swingJointState(int leg, double u, Vector3d* q, Vector3d* dq) const;
   bool planSwing(const std::vector<int>& swing_indices);
-  // 清空关节覆盖状态，并撤销本模式发出的关节覆盖（回正前后调用）。
-  void clearOverrideState();
   // 写本帧六条腿的关节覆盖：committed 为真时摆动腿取调度、其余腿对已提交
   // 足端做 IK（以上一帧覆盖为初值）；任一腿 IK 失败或 committed 为假，
   // 重复发出上一帧覆盖（没有上一帧时保持 q_des）。

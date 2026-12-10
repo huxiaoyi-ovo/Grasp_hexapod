@@ -524,7 +524,8 @@ def body_motion(F, masks):
     return tot
 
 
-PUSH_KEYS = ("push_fb_pct", "push_des_pct", "push_fb_yaw_pct", "push_des_yaw_pct", "push_fb_tmask_pct", "tmask_lag_frames")
+PUSH_KEYS = ("push_fb_pct", "push_des_pct", "push_fb_yaw_pct", "push_des_yaw_pct", "push_fb_tmask_pct",
+             "push_fb_tmask_yaw_pct", "tmask_lag_frames")
 TMASK_MAX_LAG = 10
 
 
@@ -535,7 +536,7 @@ def kinematic_push(data, seg):
     （mode_walk.cpp cmdVelCallback）。反馈角用 pos 硬件时间戳，目标角用 des 录包时间，线性插值到 30 Hz 网格。
     - push_fb_pct / push_des_pct：有平移指令取平移比，纯偏航取偏航比；接触集合用各自足端的几何判定。
     - push_*_yaw_pct：偏航比（yaw 变化 / (wz·时长)），无偏航指令为 NaN；组合运动时与平移比并列。
-    - push_fb_tmask_pct：机身运动用反馈足端，接触集合改用目标足端的几何判定（目标后移 L 帧对齐反馈，
+    - push_fb_tmask_pct / push_fb_tmask_yaw_pct：机身运动用反馈足端，接触集合改用目标足端的几何判定（目标后移 L 帧对齐反馈，
       带载膝下垂会让支撑足比规划高几毫米，反馈自身的几何判定会误判离地）。
       L 按段在 0..10 帧里取全部关节 目标 vs 反馈 误差 RMS 最小者，写入 tmask_lag_frames。
     """
@@ -552,20 +553,18 @@ def kinematic_push(data, seg):
     if len(g) < 3:
         return out
 
-    def sample(tg):
-        Qd = np.zeros((len(tg), 6, 3))
-        Qp = np.zeros((len(tg), 6, 3))
+    def interp(src, tg):
+        Q = np.zeros((len(tg), 6, 3))
         for li, l in enumerate(LEGS):
-            D, P = data["des"][l], data["pos"][l]
+            A = data[src][l]
             for j in range(3):
-                Qd[:, li, j] = np.interp(tg, D[:, 0], D[:, 2 + j])
-                Qp[:, li, j] = np.interp(tg, P[:, 0], P[:, 2 + j])
-        return Qd, Qp
+                Q[:, li, j] = np.interp(tg, A[:, 0], A[:, 2 + j])
+        return Q
 
     for l in LEGS:
         if len(data["des"][l]) < 2 or len(data["pos"][l]) < 2:
             return out
-    Qd, Qp = sample(g)
+    Qd, Qp = interp("des", g), interp("pos", g)
     right, fwd, yaw = seg.get("vy", 0.0), seg.get("vx", 0.0), seg.get("wz", 0.0)
     dur = g[-1] - g[0]
     has_tr = abs(right) + abs(fwd) > 1e-6
@@ -593,13 +592,12 @@ def kinematic_push(data, seg):
     # 目标 vs 反馈：目标后移 L 帧（用 g - L·dt 处的目标）使误差 RMS 最小
     best, lagf = np.inf, 0
     for L in range(TMASK_MAX_LAG + 1):
-        Qd_l, _ = sample(g - L * dtg)
+        Qd_l = interp("des", g - L * dtg)  # 反馈 Qp 不随 L 变，不重算
         rms = float(np.sqrt(np.mean((Qd_l - Qp) ** 2)))
         if rms < best:
             best, lagf = rms, L
-    Qd_s, _ = sample(g - lagf * dtg)
-    Fd_s = feet(Qd_s)
-    out["push_fb_tmask_pct"] = ratios(Fp, contact_masks(Fd_s))[0]
+    Fd_s = feet(interp("des", g - lagf * dtg))
+    out["push_fb_tmask_pct"], out["push_fb_tmask_yaw_pct"] = ratios(Fp, contact_masks(Fd_s))
     out["tmask_lag_frames"] = int(lagf)
     return out
 
@@ -804,8 +802,8 @@ def render_md(results, cmp_rows, cmp_notes, figs):
             vmin = min(r["voltage"].items(), key=lambda kv: kv[1]["min"])
             L.append(f"\n舵机电压最低：{vmin[0]} {vmin[1]['min']:.2f} V。")
         L += ["", "### 各段", "",
-              "| # | 段 | 指令 (前, 右, 偏航) | 限幅帧% | 限幅最多关节 | 扣延迟误差 p95° | 误差最大关节 | 指令/实测关节速度 p95 rad/s | 实测最快 rad/s | 推进 实测% | 推进 目标% | 推进 目标接触% (L帧) | 偏航 实测% | 偏航 目标% | IMU |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| # | 段 | 指令 (前, 右, 偏航) | 限幅帧% | 限幅最多关节 | 扣延迟误差 p95° | 误差最大关节 | 指令/实测关节速度 p95 rad/s | 实测最快 rad/s | 推进 实测% | 推进 目标% | 推进 目标接触% (L帧) | 偏航 实测% | 偏航 目标% | 偏航 目标接触% | IMU |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for s in r["segments"]:
             imu = s["imu"]
             imu_txt = "—"
@@ -818,7 +816,8 @@ def render_md(results, cmp_rows, cmp_notes, figs):
                      f"{fmt(s['push_fb_pct'], '{:.0f}')} | {fmt(s['push_des_pct'], '{:.0f}')} | "
                      f"{fmt(s['push_fb_tmask_pct'], '{:.0f}')}"
                      f"{'' if not np.isfinite(s['push_fb_tmask_pct']) else ' (' + str(s['tmask_lag_frames']) + ')'} | "
-                     f"{fmt(s['push_fb_yaw_pct'], '{:.0f}')} | {fmt(s['push_des_yaw_pct'], '{:.0f}')} | {imu_txt} |")
+                     f"{fmt(s['push_fb_yaw_pct'], '{:.0f}')} | {fmt(s['push_des_yaw_pct'], '{:.0f}')} | "
+                     f"{fmt(s['push_fb_tmask_yaw_pct'], '{:.0f}')} | {imu_txt} |")
         L += ["", "### 各关节（整段行走）", "",
               "| 关节 | 延迟 ms | 相关 | 误差 RMS° | 扣延迟 RMS° | 扣延迟 p95° | 运动段限幅% | 限位% | 指令速度 p95/最大 | 实测速度 p95/最大 | 跳变 |",
               "|---|---|---|---|---|---|---|---|---|---|---|"]

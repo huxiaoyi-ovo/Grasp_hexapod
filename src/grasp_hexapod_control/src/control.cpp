@@ -877,7 +877,7 @@ void GraspController::setMode(const std::string& next_mode) {
   mode = next_mode;
   joint_override = {};
   resetWalkGuard();
-  approach_mode.clearKneeSagOffset();
+  approach_mode.clearOverrideState();
 }
 
 void GraspController::resetWalkGuard() {

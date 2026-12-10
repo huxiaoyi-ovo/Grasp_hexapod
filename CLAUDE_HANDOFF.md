@@ -850,3 +850,11 @@
 - 守卫与膝补偿只在 control_only.launch（bt 节点）入口；launch_real_cpp.sh→run_real_cpp.launch 入口（run_real_cpp 节点）没有，步态改动两者都有。
 - 构建：全量 build_release.sh 因本机缺 Orbbec SDK extensions 失败，用 `--pkg grasp_hexapod_control` / `--pkg grasp_hexapod_bt_control`。导出金标用 /usr/bin/python3（conda python 缺 cv2）。
 - 上机检查：横移/斜走落地冲击与机身下沉（交接 1 帧）；急停转向顺畅性；20 ms 插补是否顿挫或异响（不行就 command_duration_ms:=33）；然后打开膝补偿对比中腿下垂；用新分析器的推进列对照仿真。
+
+## 2026-12-10 Claude Code（Sol）：agy 代码审查修复 + cpp 实机链路接守卫 + 新舵机第二包（本地提交，未推送）
+- **用户明确：实机全部走 cpp 链路**（launch_real_cpp.sh → run_real_cpp.launch → RealControlNode）。control_only.launch（bt 节点）只是 motion_diag 测试路径。以后实机功能先接 RealControlNode。
+- 9822d59（agy 审查修复，Luna Sonnet/high）：command_duration_ms 默认改回 33（舵机全局参数，影响已验收攀爬/对接；仿真高估 20 ms 收益），20 只作 `command_duration_ms:=20` A/B；control_only.launch max_linear_speed 0.30→0.20、max_yaw_rate 1.55→1.03；膝补偿只在本帧 commit 且 IK 收敛时推进，clearOverrideState 与 GraspController::setMode 清零，偏置为 0 时不碰输出；新增 ApproachMode::setGaitTiming 和 bt 参数 walk_phase_duration（0.40）/walk_transfer_duration（0.0333，下限容差 dt−0.1 ms）；见证测试限幅帧须在停步段（序号 ≥54）。gtest knee_sag_comp 10/10，bt 包 gtest 全过。仿真（D33，0.40 s，守卫开，限速 2.5）：前进/横移/斜走/转/后退 92.2/84.1/86.2/89.8/91.2。
+- b5da40b（Luna Sonnet/high + Sol 补）：RealControlNode 接入守卫（walk_tracking_guard 默认开）、walk_guard_*、膝补偿（默认关）、步态时序参数；失步只报一次、Hold、BT walk/approach 判失败；锁存期间只接受 B/BT home（A、X、Y、其它 BT 模式拒绝）；BT HOLD 结束清守卫历史。run_real_cpp.launch / control_stack_cpp.launch 加 6 个 arg。ring launch 是 RingControlNode，未动。`bench/e2e_walk_fault.py`（/usr/bin/python3 运行）伪两板硬件 15 条断言全过：正常走无误报；rm 膝卡死 0.87 s 报失步并冻结；A/X 被拒；B 回站后恢复。
+- **关键发现**：不开守卫时，calJointPoses 单帧限幅以反馈 q_cur 为基准，舵机滞后时目标被拖回 → 摆动截短（即实机“抬腿被截断”）。仿真（现有舵机基准模型）前进/横移/斜走/转 0.20：无守卫 68/61/51/49%，有守卫 92/84/86/90%。cpp 链路此前一直无守卫，这是本轮最大收益。
+- 新舵机第二包 `~/Downloads/noload_merged2.bag`：只有 lf 单腿；`_replayed` 与 `/lf_pos` 逐值相同（就是旧舵机实机反馈）；`_actual`=新舵机加 0.15 s 前馈（与第一包一致），`_actual_ff0`=新舵机不加前馈（新增）。新舵机台架空载、旧舵机实机带载。对目标延迟：旧 78–86 ms，新无前馈 244–250 ms，新加前馈 86–88 ms；扣延迟误差旧 0.8–0.95°、新 1.7–2.3°；幅值比膝旧 0.91、新 0.83；速度 p99 两者都约 1.5–2.2 rad/s（新舵机不更快）。单腿模型拟合：旧 dly 24 ms kp 56 vmax 3.5 amax 400；新（无前馈）dly 96 ms kp 112 vmax 2.25 **amax 15 rad/s²**（加速度很软，疑似舵机内部加速度/速度曲线参数），拟合残差 2.7°（模型结构不完全吻合）。代入当前步态仿真（守卫开）：旧 94/87/89/93%，新 81/74/65/60%（前进/横移/斜走/转 0.20）。结论：按目前设置新舵机不值得换；先问厂家加速度/速度曲线寄存器能否关闭或调大，以及台架回放链路自身延迟，再测。分析脚本在会话 scratchpad `newservo2/`（未入库）。
+- 未推送：7524bf6..b5da40b。

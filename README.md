@@ -89,7 +89,7 @@ roslaunch grasp_hexapod_control run_sim_ros.launch
 | `walk_transfer_duration` | `0.0333` s | 三角步态交接（双支撑）时长，1 帧；横移/斜走落地有冲击时改 `0.0667`（2 帧） |
 | `walk_knee_sag_comp` | `false` | 支撑腿膝关节下垂前馈；走稳后再开启对比（`walk_knee_sag_ref_deg` 3.0、`walk_knee_sag_gain` 0.5） |
 | `command_duration_ms` | `33` | 舵机 MOVE_TIME 插补，全局影响行走/攀爬/对接；`20` 仅作行走 A/B，未在实机验证 |
-| `servo_sync_to_targets` | `true` | 舵机板收齐三条腿新目标立即写串口（与控制器同拍，伪总线实测发布→写入 ~16 ms 均值降到 ~1.5 ms）；`false` 回到独立 30 Hz 定时器 |
+| `servo_sync_to_targets` | `true` | 舵机板收齐三条腿新目标立即写串口（与控制器同拍，两圈间隔不小于 1/30 s，闭环仍是 30 Hz）。双板伪总线闭环、一圈 ~27 ms 时发布→写入均值 ~18 ms 降到 ~4 ms；`false` 回到独立 30 Hz 定时器 |
 | `max_linear_speed` | `0.20` m/s | 偏航上限默认 = 平移上限 / 站立足端半径（约 0.955 rad/s） |
 
 失步（日志 `Walk tracking fault ...; holding`）：某关节反馈长时间跟不上或卡住时，控制器冻结目标、

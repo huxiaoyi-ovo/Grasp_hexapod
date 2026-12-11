@@ -61,6 +61,7 @@ class ServoSideNode {
     long overruns = 0;
     std::map<int, long> read_retries;
     std::map<int, long> read_failures;
+    long fallbacks = 0;  // 同拍模式下因超时兜底（非目标触发）跑的圈数。
   };
 
   // ---- 配置 ----
@@ -98,19 +99,20 @@ class ServoSideNode {
   std::map<std::string, ros::Publisher> pos_pubs_;
   ros::Timer timer_;
 
-  // ---- 同拍模式（sync_to_targets_）----
-  std::mutex trigger_mutex_;
-  std::condition_variable trigger_cv_;
-  std::set<std::string> fresh_legs_;  // 上次循环后收到新目标的腿。
-  bool stop_loop_ = false;
-  std::thread loop_thread_;
-
   // ---- 诊断 ----
   TimingStats timing_;
   std::map<int, std::string> voltage_labels_;  // servo_id -> leg_joint。
   std::deque<int> voltage_pending_ids_;
   std::map<int, int> voltage_samples_mv_;
   std::chrono::steady_clock::time_point voltage_next_report_at_;
+
+  // ---- 同拍模式（sync_to_targets_）----
+  // 放在所有成员最后：线程最后启动、最先停止，不会访问已析构的成员。
+  std::mutex trigger_mutex_;
+  std::condition_variable trigger_cv_;
+  std::set<std::string> fresh_legs_;  // 上次循环后收到新目标的腿。
+  bool stop_loop_ = false;
+  std::thread loop_thread_;
 
   static std::optional<SideConfig> getSideConfig(const std::string& side);
   void loadParams(ros::NodeHandle& nh_private);

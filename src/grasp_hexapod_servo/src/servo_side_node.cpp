@@ -90,6 +90,7 @@ void ServoSideNode::loadParams(ros::NodeHandle& nh_private) {
   command_duration_ms_ = nh_private.param("command_duration_ms", 33);
   enable_diagnostics_ = nh_private.param("enable_diagnostics", true);
   enable_voltage_read_ = nh_private.param("enable_voltage_read", false);
+  sync_to_targets_ = nh_private.param("sync_to_targets", false);
   voltage_report_interval_s_ =
       nh_private.param("voltage_report_interval_s", 2.0);
   if (voltage_report_interval_s_ <= 0.0) {
@@ -161,8 +162,12 @@ ServoSideNode::ServoSideNode(ros::NodeHandle& nh,
       std::chrono::duration_cast<std::chrono::steady_clock::duration>(
           std::chrono::duration<double>(voltage_report_interval_s_));
 
-  timer_ = nh.createTimer(ros::Duration(1.0 / servo_rate_hz_),
-                          &ServoSideNode::controlLoop, this);
+  if (sync_to_targets_) {
+    loop_thread_ = std::thread(&ServoSideNode::syncLoop, this);
+  } else {
+    timer_ = nh.createTimer(ros::Duration(1.0 / servo_rate_hz_),
+                            &ServoSideNode::controlLoop, this);
+  }
 
   std::ostringstream legs_text;
   std::ostringstream ids_text;
@@ -181,13 +186,23 @@ ServoSideNode::ServoSideNode(ros::NodeHandle& nh,
   }
   ids_text << ")";
   ROS_INFO("Servo board ready: side=%s port=%s legs=%s ids=%s rate=%.1fHz"
-           " gripper_id=%s",
+           " gripper_id=%s sync_to_targets=%s",
            side_.c_str(), port_.c_str(), legs_text.str().c_str(),
            ids_text.str().c_str(), servo_rate_hz_,
-           has_gripper_ ? std::to_string(gripper_id_).c_str() : "none");
+           has_gripper_ ? std::to_string(gripper_id_).c_str() : "none",
+           sync_to_targets_ ? "true" : "false");
 }
 
-ServoSideNode::~ServoSideNode() = default;
+ServoSideNode::~ServoSideNode() {
+  {
+    std::lock_guard<std::mutex> lock(trigger_mutex_);
+    stop_loop_ = true;
+  }
+  trigger_cv_.notify_all();
+  if (loop_thread_.joinable()) {
+    loop_thread_.join();
+  }
+}
 
 void ServoSideNode::setBoardPower(bool enabled) {
   const uint8_t status = enabled ? 1 : 0;
@@ -236,6 +251,17 @@ void ServoSideNode::onDesired(
   if (first_message) {
     ROS_INFO("Received first target for %s", leg.c_str());
   }
+  if (sync_to_targets_) {
+    bool all_fresh = false;
+    {
+      std::lock_guard<std::mutex> lock(trigger_mutex_);
+      fresh_legs_.insert(leg);
+      all_fresh = (fresh_legs_.size() == legs_.size());
+    }
+    if (all_fresh) {
+      trigger_cv_.notify_one();
+    }
+  }
 
   // data[4:7] 是预留的目标速度；LX-15D 当前通过 command_duration_ms 控制
   // 运动时间，第一版实机控制不使用速度字段。
@@ -264,7 +290,46 @@ void ServoSideNode::publishLeg(const std::string& leg,
   pos_pubs_[leg].publish(message);
 }
 
-void ServoSideNode::controlLoop(const ros::TimerEvent&) {
+void ServoSideNode::controlLoop(const ros::TimerEvent&) { runControlCycle(); }
+
+void ServoSideNode::syncLoop() {
+  // 控制器每拍连发六条腿的目标；本板三条腿都到齐就立刻写，省掉独立定时器
+  // 的 0–1 拍相位等待（平均约半拍）。目标停发时（启动前、控制器退出）按
+  // servo_rate_hz 兜底循环，反馈照常发布。刚有过触发时兜底放宽到 1.5 拍，
+  // 避免兜底抢在下一拍目标前面空转一圈、把真正的写入推迟。
+  using Clock = std::chrono::steady_clock;
+  const Clock::duration period =
+      std::chrono::duration_cast<Clock::duration>(
+          std::chrono::duration<double>(1.0 / servo_rate_hz_));
+  const Clock::duration relaxed = period + period / 2;
+  const Clock::duration recent_window = std::chrono::milliseconds(500);
+  Clock::time_point last_trigger = Clock::time_point::min();
+  Clock::time_point deadline = Clock::now() + period;
+
+  while (ros::ok()) {
+    bool triggered = false;
+    {
+      std::unique_lock<std::mutex> lock(trigger_mutex_);
+      triggered = trigger_cv_.wait_until(lock, deadline, [this] {
+        return stop_loop_ || fresh_legs_.size() == legs_.size();
+      });
+      if (stop_loop_) {
+        return;
+      }
+      fresh_legs_.clear();
+    }
+    const Clock::time_point started_at = Clock::now();
+    if (triggered) {
+      last_trigger = started_at;
+    }
+    runControlCycle();
+    const bool recent = last_trigger != Clock::time_point::min() &&
+                        started_at - last_trigger < recent_window;
+    deadline = started_at + (recent ? relaxed : period);
+  }
+}
+
+void ServoSideNode::runControlCycle() {
   const std::chrono::steady_clock::time_point started_at =
       std::chrono::steady_clock::now();
 

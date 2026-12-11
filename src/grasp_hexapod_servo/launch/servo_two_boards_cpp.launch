@@ -7,6 +7,8 @@
   <arg name="servo_rate_hz" default="30.0"/>
   <arg name="command_duration_ms" default="33"/>
   <arg name="servo_diagnostics" default="true"/>
+  <!-- true：三条腿新目标到齐即写串口（与控制器同拍，少约半拍延迟），定时器只兜底；false：独立定时器（旧行为）。 -->
+  <arg name="sync_to_targets" default="false"/>
   <!-- 电压读取开关：轮询电压占用串口总线，默认关闭。 -->
   <arg name="voltage_read" default="false"/>
   <arg name="gripper_id" default="99"/>
@@ -27,6 +29,7 @@
     <param name="servo_rate_hz" value="$(arg servo_rate_hz)"/>
     <param name="command_duration_ms" value="$(arg command_duration_ms)"/>
     <param name="enable_diagnostics" value="$(arg servo_diagnostics)"/>
+    <param name="sync_to_targets" value="$(arg sync_to_targets)"/>
     <param name="enable_voltage_read" value="$(arg voltage_read)"/>
     <param name="gripper_id" value="$(arg gripper_id)"/>
     <param name="gripper_command_duration_ms" value="$(arg gripper_command_duration_ms)"/>
@@ -49,6 +52,7 @@
     <param name="servo_rate_hz" value="$(arg servo_rate_hz)"/>
     <param name="command_duration_ms" value="$(arg command_duration_ms)"/>
     <param name="enable_diagnostics" value="$(arg servo_diagnostics)"/>
+    <param name="sync_to_targets" value="$(arg sync_to_targets)"/>
     <param name="enable_voltage_read" value="$(arg voltage_read)"/>
     <!-- zzw加-->
     <!-- <rosparam file="$(find grasp_hexapod_servo)/config/right.yaml" command="load"/> -->

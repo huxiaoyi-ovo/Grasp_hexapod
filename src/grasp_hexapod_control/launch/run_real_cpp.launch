@@ -22,6 +22,8 @@
   <arg name="servo_rate_hz" default="30.0"/>
   <!-- 舵机 MOVE_TIME 插补（ms），全局影响行走/攀爬/对接；20 ms 仅作行走实机 A/B（command_duration_ms:=20），未验证前不改默认 -->
   <arg name="command_duration_ms" default="33"/>
+  <!-- 舵机板与控制器同拍写入（新目标到齐立刻写），回退旧的独立定时器：servo_sync_to_targets:=false -->
+  <arg name="servo_sync_to_targets" default="true"/>
   <!-- 舵机诊断信息开关。 -->
   <arg name="servo_diagnostics" default="false"/>
   <!-- 电压读取开关：轮询电压占用串口总线，默认关闭。 -->
@@ -302,6 +304,7 @@
     <arg name="servo_rate_hz" value="$(arg servo_rate_hz)"/>
     <arg name="command_duration_ms" value="$(arg command_duration_ms)"/>
     <arg name="servo_diagnostics" value="$(arg servo_diagnostics)"/>
+    <arg name="sync_to_targets" value="$(arg servo_sync_to_targets)"/>
     <arg name="voltage_read" value="$(arg voltage_read)"/>
     <arg name="gripper_id" value="99"/>
     <arg name="gripper_command_duration_ms" value="400"/>

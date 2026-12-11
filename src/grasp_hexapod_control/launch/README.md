@@ -80,6 +80,7 @@ float；若驱动把两者都映射成GBAS，必须在上游另行拒绝float解
 | `walk_transfer_duration` | `0.0333` | 交接时长（s），1 帧；落地冲击时试 `0.0667`；`controller_rate_hz` 低于 30 时需同时显式给出 |
 | `walk_knee_sag_comp` | `false` | 膝下垂前馈，配 `walk_knee_sag_ref_deg`、`walk_knee_sag_gain` |
 | `command_duration_ms` | `33` | 舵机插补，全局影响行走/攀爬/对接；`20` 仅作行走 A/B |
+| `servo_sync_to_targets` | `true` | 舵机板收齐三条腿新目标立即写串口（与控制器同拍，伪总线实测发布→写入 ~16 ms 均值降到 ~1.5 ms）；`false` 回到独立 30 Hz 定时器 |
 
 失步时日志出现 `Walk tracking fault`，机器人 HOLD；锁存期间只接受 B（或 BT home）回站。
 详细说明见根目录 `README.md` 的“日常实机启动”。

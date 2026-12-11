@@ -8,12 +8,15 @@
 
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <ros/ros.h>
@@ -69,6 +72,9 @@ class ServoSideNode {
   bool enable_diagnostics_ = true;    // 时序诊断汇总开关。
   bool enable_voltage_read_ = false;  // 电压读取开关（占用串口总线，默认关闭）。
   double voltage_report_interval_s_ = 2.0;
+  // true：本板三条腿的新目标都到齐就立刻写串口（跟控制器同拍），
+  // 定时器只作兜底；false：沿用独立 30 Hz 定时器（旧行为）。
+  bool sync_to_targets_ = false;
 
   std::vector<std::string> legs_;
   std::map<std::string, std::array<int, kJointsPerLeg>> id_map_;
@@ -92,6 +98,13 @@ class ServoSideNode {
   std::map<std::string, ros::Publisher> pos_pubs_;
   ros::Timer timer_;
 
+  // ---- 同拍模式（sync_to_targets_）----
+  std::mutex trigger_mutex_;
+  std::condition_variable trigger_cv_;
+  std::set<std::string> fresh_legs_;  // 上次循环后收到新目标的腿。
+  bool stop_loop_ = false;
+  std::thread loop_thread_;
+
   // ---- 诊断 ----
   TimingStats timing_;
   std::map<int, std::string> voltage_labels_;  // servo_id -> leg_joint。
@@ -106,6 +119,8 @@ class ServoSideNode {
   void onDesired(const std_msgs::Float64MultiArray::ConstPtr& message,
                  const std::string& leg);
   void controlLoop(const ros::TimerEvent&);
+  void syncLoop();
+  void runControlCycle();
   std::optional<int> readPositionWithRetry(int servo_id);
   void publishLeg(const std::string& leg,
                   const std::vector<double>& positions);

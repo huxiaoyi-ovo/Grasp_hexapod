@@ -871,3 +871,17 @@
 ## 2026-12-10 Claude Code（Sol）：README / 实机启动说明改为 cpp 唯一入口（本地提交）
 - README.md 新增“日常实机启动（C++ 链路，唯一实机入口）”：`./launch_real_cpp.sh`、按键表、行走参数表（守卫 / 失步阈值 / 摆动 / 交接 / 膝补偿 / 插补 / 速度）、失步处理、首测低速、motion_diag 与 e2e。其余 `run_real.launch` 示例改为 `./launch_real_cpp.sh`，`run_real.launch` 标为旧 Python 对照入口。
 - launch/README.md：实机示例全部改用 `./launch_real_cpp.sh`，加行走参数表；文件职责改为 run_real_cpp.launch 是日常入口，run_real.launch 旧对照，ring 入口无守卫；修正 enable_link_collision_check 在 cpp 入口默认 false。已用 `roslaunch --nodes` / `--dump-params` 验证示例参数可达控制节点。
+
+## 2026-12-11 Claude Code（Sol）：舵机节点与控制器同拍写入（用户批准改 grasp_hexapod_servo，未上实机、未推送）
+- execution_owner：Sol 直接实现（改动小，且与串口时序推理耦合）。用户批准"可以一起加上"舵机读写优化。
+- 改动：`servo_side_node` 新参数 `sync_to_targets`（节点默认 false）。true 时用独立线程替代 ros::Timer：本板三条腿新目标到齐即执行一圈写+读；目标停发时按 servo_rate_hz 兜底（0.5 s 内有过触发则兜底放宽到 1.5 拍）。`servo_two_boards_cpp.launch` 加 `sync_to_targets`（默认 false）；`run_real_cpp.launch` 加 `servo_sync_to_targets`（默认 **true**，回退 `:=false`）。其他 launch 不变。
+- 验证：pty 伪 LX-15D 总线（按 115200 字节时间模拟，含应答）+ 30 Hz 目标发布，测 lf 大腿"发布→写入完成"：定时器模式随相位 2.4–30.4 ms（4+1 次，理论均值 ~17 ms），同拍模式 1.4–1.5 ms（max ≤4.2）；空闲/行走/停发后反馈率 ~30 Hz；一腿停发时退化为兜底定时器（放宽窗口内漏 5 拍）。gtest test_servo_protocol 9、test_gripper 23 通过；dump-params 确认开关。脚本在会话 scratchpad servosync/fakebus.py（未入库）。
+- 否决：写后 340 µs 等待去掉（写阶段本来就受线速限制，9×10 字节 ≈ 7.8 ms > 9×0.34 ms，无收益）；读超时 10→3 ms（写完后首个读要等发送队列约 5–8 ms，会误判失败）；轮换读一半关节（反馈变旧）。
+- 上机：默认就是同拍；同时可试 `command_duration_ms:=20`。异常回退 `servo_sync_to_targets:=false`。
+
+## 2026-12-11 Claude Code（Sol）：agy 审查同拍写入并修复（随后推送）
+- agy（conversation 8df8ab6c-…）审 5fe2c4f：必须修 2 项、建议 5 项，报告在会话 scratchpad agy_servo/agy_review.md。
+- **必须修 1（已核实）**：RealControlNode 由反馈驱动（120 Hz 轮询，18 关节新反馈到齐才推进一个 dt），原舵机定时器是闭环唯一 30 Hz 时钟；纯事件触发时节拍由串口耗时决定，一圈 <25 ms 会自激到 40 Hz、步态整体加速。修：syncLoop 两圈起点间隔 ≥ 1/servo_rate_hz，起点按网格推进（唤醒迟到 <1 ms 算准点，防频率缓慢低于 30 Hz）。
+- 必须修 2：线程成员移到类末尾，线程在构造函数最后一步启动。建议采纳：兜底圈不清空 fresh_legs_；servo_rate_hz 校验；control_only.launch 增加 `servo_sync_to_targets`（默认 true，motion_diag 与实机一致）；Servo timing 日志加 `fallbacks=`；README_servo_cpp 补参数。未采纳：关机早退（关机已在 ≤50 ms 内退出）。
+- **更正上一条的数字**：上一条"16 ms → 1.5 ms"用的是开环 30 Hz 发布器，不代表实机。改用双板伪总线 + 反馈驱动伪控制器（120 Hz 轮询、等两板最后一腿）重测发布→写入：总线一圈 ~27 ms（与实机相当）时，定时器 3 次各板均值 22.7/14.8、18.3/18.9、30.5/2.9 ms，同拍 1.8/2.1、2.6/2.2、11.3/1.9 ms，闭环 30.0 Hz，走路时 fallbacks=0；总线更快（一圈 ~21 ms 或更快）时两者都已锁相，差别不大，同拍也不超频。
+- 验证：test_servo_protocol 9、test_gripper 23 通过；dump-params 确认 run_real_cpp/control_only 均为 true。脚本 scratchpad servosync/fake2.py（未入库）。

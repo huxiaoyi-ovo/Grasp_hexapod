@@ -109,6 +109,8 @@
   <arg name="gripper_id" default="99"/>
   <!-- 舵机 MOVE_TIME 插补（ms），全局影响行走/攀爬/对接；20 ms 仅作行走实机 A/B（command_duration_ms:=20），未验证前不改默认 -->
   <arg name="command_duration_ms" default="33"/>
+  <!-- 舵机板与控制器同拍写入（新目标到齐即写，不快于 servo_rate_hz）；与 run_real_cpp 保持一致，回退 :=false -->
+  <arg name="servo_sync_to_targets" default="true"/>
   <arg name="gripper_command_duration_ms" default="400"/>
 
   <node pkg="joy" type="joy_node" name="joy_node" output="screen">
@@ -203,6 +205,7 @@
     <arg name="voltage_read" value="$(arg voltage_read)"/>
     <arg name="gripper_id" value="$(arg gripper_id)"/>
     <arg name="command_duration_ms" value="$(arg command_duration_ms)"/>
+    <arg name="sync_to_targets" value="$(arg servo_sync_to_targets)"/>
     <arg name="gripper_command_duration_ms" value="$(arg gripper_command_duration_ms)"/>
   </include>
 </launch>

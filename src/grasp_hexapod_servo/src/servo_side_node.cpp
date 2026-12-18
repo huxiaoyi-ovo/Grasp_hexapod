@@ -87,9 +87,13 @@ void ServoSideNode::loadParams(ros::NodeHandle& nh_private) {
   port_ = nh_private.param<std::string>("port", config->port);
   baudrate_ = nh_private.param("baudrate", 115200);
   servo_rate_hz_ = nh_private.param("servo_rate_hz", 30.0);
+  if (!std::isfinite(servo_rate_hz_) || servo_rate_hz_ <= 0.0) {
+    throw std::runtime_error("~servo_rate_hz must be finite and positive");
+  }
   command_duration_ms_ = nh_private.param("command_duration_ms", 33);
   enable_diagnostics_ = nh_private.param("enable_diagnostics", true);
   enable_voltage_read_ = nh_private.param("enable_voltage_read", false);
+  sync_to_targets_ = nh_private.param("sync_to_targets", false);
   voltage_report_interval_s_ =
       nh_private.param("voltage_report_interval_s", 2.0);
   if (voltage_report_interval_s_ <= 0.0) {
@@ -161,8 +165,6 @@ ServoSideNode::ServoSideNode(ros::NodeHandle& nh,
       std::chrono::duration_cast<std::chrono::steady_clock::duration>(
           std::chrono::duration<double>(voltage_report_interval_s_));
 
-  timer_ = nh.createTimer(ros::Duration(1.0 / servo_rate_hz_),
-                          &ServoSideNode::controlLoop, this);
 
   std::ostringstream legs_text;
   std::ostringstream ids_text;
@@ -181,13 +183,31 @@ ServoSideNode::ServoSideNode(ros::NodeHandle& nh,
   }
   ids_text << ")";
   ROS_INFO("Servo board ready: side=%s port=%s legs=%s ids=%s rate=%.1fHz"
-           " gripper_id=%s",
+           " gripper_id=%s sync_to_targets=%s",
            side_.c_str(), port_.c_str(), legs_text.str().c_str(),
            ids_text.str().c_str(), servo_rate_hz_,
-           has_gripper_ ? std::to_string(gripper_id_).c_str() : "none");
+           has_gripper_ ? std::to_string(gripper_id_).c_str() : "none",
+           sync_to_targets_ ? "true" : "false");
+
+  // 最后一步启动循环，之后构造函数不再有可能抛异常的操作。
+  if (sync_to_targets_) {
+    loop_thread_ = std::thread(&ServoSideNode::syncLoop, this);
+  } else {
+    timer_ = nh.createTimer(ros::Duration(1.0 / servo_rate_hz_),
+                            &ServoSideNode::controlLoop, this);
+  }
 }
 
-ServoSideNode::~ServoSideNode() = default;
+ServoSideNode::~ServoSideNode() {
+  {
+    std::lock_guard<std::mutex> lock(trigger_mutex_);
+    stop_loop_ = true;
+  }
+  trigger_cv_.notify_all();
+  if (loop_thread_.joinable()) {
+    loop_thread_.join();
+  }
+}
 
 void ServoSideNode::setBoardPower(bool enabled) {
   const uint8_t status = enabled ? 1 : 0;
@@ -236,6 +256,17 @@ void ServoSideNode::onDesired(
   if (first_message) {
     ROS_INFO("Received first target for %s", leg.c_str());
   }
+  if (sync_to_targets_) {
+    bool all_fresh = false;
+    {
+      std::lock_guard<std::mutex> lock(trigger_mutex_);
+      fresh_legs_.insert(leg);
+      all_fresh = (fresh_legs_.size() == legs_.size());
+    }
+    if (all_fresh) {
+      trigger_cv_.notify_one();
+    }
+  }
 
   // data[4:7] 是预留的目标速度；LX-15D 当前通过 command_duration_ms 控制
   // 运动时间，第一版实机控制不使用速度字段。
@@ -264,7 +295,67 @@ void ServoSideNode::publishLeg(const std::string& leg,
   pos_pubs_[leg].publish(message);
 }
 
-void ServoSideNode::controlLoop(const ros::TimerEvent&) {
+void ServoSideNode::controlLoop(const ros::TimerEvent&) { runControlCycle(); }
+
+void ServoSideNode::syncLoop() {
+  // 控制器由反馈驱动（每收到一帧完整反馈推进一个 dt），本循环是整个闭环
+  // 的时钟。规则：
+  //   1. 两圈起点间隔不小于 1/servo_rate_hz（最小周期），闭环不会超过 30 Hz，
+  //      步态时间不会因串口变快而被压缩；
+  //   2. 到了最小周期后，本板三条腿新目标到齐就立刻跑一圈（同拍），
+  //      目标晚到时不再像独立定时器那样白等一整拍；
+  //   3. 目标停发时（启动前、控制器退出）按最小周期兜底，反馈照常发布；
+  //      刚有过触发时兜底放宽到 1.5 拍，避免兜底抢在晚到的目标前空转一圈。
+  using Clock = std::chrono::steady_clock;
+  const Clock::duration period =
+      std::chrono::duration_cast<Clock::duration>(
+          std::chrono::duration<double>(1.0 / servo_rate_hz_));
+  const Clock::duration relaxed = period + period / 2;
+  const Clock::duration recent_window = std::chrono::milliseconds(500);
+  Clock::time_point last_trigger = Clock::time_point::min();
+  Clock::time_point last_start = Clock::now() - period;
+
+  while (ros::ok()) {
+    bool triggered = false;
+    {
+      std::unique_lock<std::mutex> lock(trigger_mutex_);
+      // 最小周期内只等停止信号，不响应目标。
+      if (trigger_cv_.wait_until(lock, last_start + period,
+                                 [this] { return stop_loop_; })) {
+        return;
+      }
+      const bool recent = last_trigger != Clock::time_point::min() &&
+                          Clock::now() - last_trigger < recent_window;
+      const Clock::time_point deadline =
+          last_start + (recent ? relaxed : period);
+      triggered = trigger_cv_.wait_until(lock, deadline, [this] {
+        return stop_loop_ || fresh_legs_.size() == legs_.size();
+      });
+      if (stop_loop_) {
+        return;
+      }
+      // 只有目标触发才清空；兜底圈不清，避免恰在两条腿之间到期时抹掉
+      // 已到的腿、让第三条腿到达后要多等一拍。
+      if (triggered) {
+        fresh_legs_.clear();
+      }
+    }
+    // 起点按"上一起点 + 一拍"的网格推进（唤醒迟到 1 ms 内仍算准点），
+    // 避免每圈累积几十微秒唤醒延迟、闭环频率慢慢低于 30 Hz；目标明显晚到
+    // 时以实际时刻为新起点。
+    const Clock::time_point now = Clock::now();
+    const Clock::time_point on_grid = last_start + period;
+    last_start = (now - on_grid < std::chrono::milliseconds(1)) ? on_grid : now;
+    if (triggered) {
+      last_trigger = last_start;
+    } else {
+      timing_.fallbacks++;
+    }
+    runControlCycle();
+  }
+}
+
+void ServoSideNode::runControlCycle() {
   const std::chrono::steady_clock::time_point started_at =
       std::chrono::steady_clock::now();
 
@@ -414,11 +505,11 @@ void ServoSideNode::recordTimingDiagnostics(
   }
 
   ROS_INFO("Servo timing: side=%s actual_hz=%.2f max_loop_ms=%.3f "
-           "overruns=%ld retries=%s failures=%s",
+           "overruns=%ld retries=%s failures=%s fallbacks=%ld",
            side_.c_str(), timing_.callbacks / window_elapsed,
            timing_.max_loop_s * 1000.0, timing_.overruns,
            timingCountsText(timing_.read_retries).c_str(),
-           timingCountsText(timing_.read_failures).c_str());
+           timingCountsText(timing_.read_failures).c_str(), timing_.fallbacks);
 
   timing_.window_start = std::chrono::steady_clock::now();
   timing_.callbacks = 0;
@@ -426,6 +517,7 @@ void ServoSideNode::recordTimingDiagnostics(
   timing_.overruns = 0;
   timing_.read_retries.clear();
   timing_.read_failures.clear();
+  timing_.fallbacks = 0;
 }
 
 }  // namespace grasp_hexapod_servo_cpp

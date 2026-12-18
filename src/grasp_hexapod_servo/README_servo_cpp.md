@@ -145,6 +145,7 @@ gripper_tolerance` 算到位。夹紧验证：小偏差算夹紧；偏差较大�
 | `~baudrate` | `int` | `115200` | 串口波特率 |
 | `~servo_rate_hz` | `float` | `30.0` | Servo 串口读写频率（Hz） |
 | `~command_duration_ms` | `int` | `33` | 舵机单次转动指令的目标耗时（ms），传给 `MOVE_TIME_WRITE` |
+| `~sync_to_targets` | `bool` | `false` | `true`：独立线程替代定时器，本板三条腿新目标到齐即写+读一圈（与控制器同拍），两圈起点间隔不小于 `1/servo_rate_hz`（控制器由反馈驱动，本节点是闭环时钟，不能超频）；目标停发时按该周期兜底。`servo_two_boards_cpp.launch` 参数 `sync_to_targets`，`run_real_cpp.launch` / `control_only.launch` 的 `servo_sync_to_targets` 默认 `true` |
 | `~directions` | `list<int>` 或字符串 | 按板配置 | 可选覆盖；顺序与该板舵机 ID 顺序一致 |
 | `~enable_diagnostics` | `bool` | `true` | 时序诊断汇总输出 |
 | `~enable_voltage_read` | `bool` | `false` | 电压读取开关：开启后按 `~voltage_report_interval_s` 轮询汇总各舵机电压；读取占用串口总线，默认关闭 |

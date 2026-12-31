@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.16)
+project(hexapod_perception)
+
+find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
+ament_python_install_package(${PROJECT_NAME})
+install(PROGRAMS scripts/perception_node scripts/rebuild_segmentation DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  find_package(launch_testing_ament_cmake REQUIRED)
+  ament_add_pytest_test(masks test/test_masks.py)
+  ament_add_pytest_test(native_segmenter test/test_native_segmenter.py)
+  ament_add_pytest_test(rebuild test/test_rebuild.py)
+  add_launch_test(test/test_perception.py TIMEOUT 60)
+endif()
+ament_package()

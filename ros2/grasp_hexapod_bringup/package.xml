@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>grasp_hexapod_bringup</name>
+  <version>0.1.0</version>
+  <description>Mock-board launches, synthetic ROS inputs and local mission acceptance.</description>
+  <maintainer email="artrc@todo.todo">artrc</maintainer>
+  <!-- Sequence and ring fixture from grasp_hexapod_bt_control / grasp_hexapod_control -->
+  <license>BSD-3-Clause</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>grasp_hexapod_bt</exec_depend>
+  <exec_depend>grasp_hexapod_bt_control</exec_depend>
+  <exec_depend>grasp_hexapod_control</exec_depend>
+  <exec_depend>grasp_hexapod_msgs</exec_depend>
+  <exec_depend>grasp_hexapod_sensors</exec_depend>
+  <exec_depend>grasp_hexapod_servo</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>rcl_interfaces</exec_depend>
+  <exec_depend>grasp_hexapod_runtime</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>rmw_fastrtps_cpp</exec_depend>
+  <exec_depend>ros2launch</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>xiaolan_yolo_detection</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

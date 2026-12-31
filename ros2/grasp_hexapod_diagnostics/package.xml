@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>grasp_hexapod_diagnostics</name>
+  <version>0.1.0</version>
+  <description>Private mock motion recording and read-only ROS 2 joint diagnostics.</description>
+  <maintainer email="artrc@todo.todo">artrc</maintainer>
+  <license>BSD-3-Clause</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>grasp_hexapod_bringup</exec_depend>
+  <exec_depend>grasp_hexapod_bt_control</exec_depend>
+  <exec_depend>grasp_hexapod_servo</exec_depend>
+  <exec_depend>grasp_hexapod_sensors</exec_depend>
+  <exec_depend>grasp_hexapod_simulation</exec_depend>
+  <exec_depend>xiaolan_yolo_detection</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>grasp_hexapod_msgs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>rosbag2_py</exec_depend>
+  <exec_depend>rosbag2_storage_default_plugins</exec_depend>
+  <!-- rosbag2_storage_mcap is optional. -->
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

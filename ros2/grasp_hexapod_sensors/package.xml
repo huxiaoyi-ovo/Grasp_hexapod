@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>grasp_hexapod_sensors</name>
+  <version>0.2.0</version>
+  <description>Dual RTK navigation, sensor health and serial peripherals for the hexapod.</description>
+  <maintainer email="artrc@todo.todo">artrc</maintainer>
+  <!-- grasp_hexapod_control navigation, grasp_hexapod_bt health and reference/lora -->
+  <license>BSD-3-Clause</license>
+  <!-- reference/handsfree_ros_imu -->
+  <license>BSD</license>
+  <!-- reference/{encoder_driver,gps_ntrip_py} specify TODO, no grant inferred. -->
+  <license>NOASSERTION</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <depend>ament_index_cpp</depend>
+  <depend>eigen</depend>
+  <depend>rclcpp</depend>
+  <depend>yaml-cpp</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <depend>diagnostic_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <!-- orbbec_camera and usb_cam are optional hardware-only drivers. -->
+  <exec_depend>grasp_hexapod_control</exec_depend>
+  <depend>grasp_hexapod_msgs</depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-serial</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>grasp_hexapod_runtime</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

@@ -1,0 +1,35 @@
+# Colcon and simulation outputs
+/build/
+/install/
+/log/
+/logs/
+/exports/
+*.log
+*.bag
+*.db3
+*.mcap
+
+# Local Python environments, caches and TensorRT engines
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.engine
+*.plan
+*.bak_20*
+
+# Local credentials, tools and editor state
+.env
+.env.*
+!.env.example
+.envrc
+.direnv/
+.vscode/
+.idea/
+*.code-workspace
+.codex/
+.agents/
+.claude/
+.mcp/
+.mcp.json

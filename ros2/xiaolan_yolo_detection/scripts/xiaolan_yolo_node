@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+from xiaolan_ros.runtime import run_node
+from xiaolan_ros.detector import Detector
+
+if __name__ == '__main__':
+    run_node(Detector)

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>六足机器人 · 模拟控制台</title>
+<link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<aside>
+ <a class="brand" href="#home"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M17 13 9 8 3 14m13 10H5l-3 5m15 6-8 5-6-5m28-22 8-5 6 6M32 24h11l3 5M31 35l8 5 6-5"/><path d="m24 5 8 8v22l-8 8-8-8V13z"/><path d="M21 18h6m-6 6h6m-6 6h6"/></svg><b>HEXAPOD<small>六足机器人</small></b></a>
+ <nav id="nav" aria-label="工作区"></nav>
+ <footer><span class="dot"></span> 本机模拟环境<small id="ns">等待连接</small></footer>
+</aside>
+<main>
+ <header><div><h1 id="title">主控台</h1><span id="connection" class="pill">连接中</span><span id="access" class="pill">只读</span></div>
+ <div><span id="system"></span><button id="theme" aria-label="切换主题" title="切换浅色或深色"></button><button id="stop" class="danger" data-kind="stop" data-value="ABORT" disabled>■ 中止</button></div></header>
+ <div class="wrapper">
+ <section class="summary">
+  <div><small>任务阶段</small><h2 id="phase">等待状态</h2><p id="feedback">尚未收到行为树快照</p></div>
+  <div><small>控制模式</small><strong id="mode">—</strong><p id="modeDetail">等待调度器</p></div>
+  <div><small>传感器在线</small><strong id="score">—</strong><p id="angle">等待编码器</p></div>
+  <div><small>最近回报</small><strong id="report">—</strong><p id="treeName">等待运行器</p></div>
+ </section>
+ <div id="note" role="status"></div>
+ <div id="home" class="page">
+  <div class="columns">
+   <article><h3>相机预览 <span class="pill accent">合成输入</span></h3>
+    <div class="cameras">
+     <figure><div><img id="front" alt="前置模拟标签"><span>等待图像</span></div><figcaption>前置相机 <small>标签 255 · 440 mm</small></figcaption></figure>
+     <figure><div><img id="dock" alt="底置模拟八环"><span>等待图像</span></div><figcaption>底置相机 <small>八环对接</small></figcaption></figure>
+    </div>
+   </article>
+   <article><h3>任务放行 <a href="#remote">LoRa 链路 ↗</a></h3><p id="hint"></p>
+    <div class="buttons" id="tasks"></div><div class="buttons" id="shortcuts"></div>
+   </article>
+  </div>
+  <article>
+   <h3 class="sensorHeading">传感器健康 <span id="accuracy" class="muted"></span></h3>
+   <p id="rtkWarning" role="status" hidden></p>
+   <div id="sensors"></div>
+  </article>
+ </div>
+ <article class="page" id="tree" hidden><h3>执行路径 <span id="root" class="pill"></span></h3><div id="nodes"></div></article>
+ <article class="page" id="modes" hidden><h3>手动模式 <span class="pill">主链空闲时可用</span></h3>
+  <p>先回正，再选择动作。行走测试只发送零速度，移动请使用遥控测试链的虚拟手柄。</p>
+  <div class="buttons" id="modeControls"></div><p class="result" id="modeResult"></p>
+  <h3>夹爪回读</h3><div class="buttons" id="gripControls"></div><p class="result" id="gripResult"></p>
+ </article>
+ <article class="page" id="remote" hidden><h3>LoRa 任务链路 <span class="pill">ROS 话题</span></h3>
+  <p id="advice"></p><div class="buttons" id="ops"></div><h3>收发记录</h3><div id="wire"></div>
+ </article>
+ <article class="page" id="joy" hidden><h3>虚拟手柄 <span id="joyState" class="pill"></span></h3>
+  <p>仅遥控测试链可用。先按 LB 回正。拖动左侧摇杆平移，拖动右侧摇杆转向。按住 X 或 Y 执行，松手停止。</p>
+  <div class="sticks">
+   <div class="pad" title="平移" data-stick="xy"><b>前</b><i></i></div>
+   <div class="joyKeys"><button data-key="4">LB 回正</button><button data-key="0">A 使能</button><button data-key="2">X 攀爬</button><button data-key="3">Y 对接</button><button data-key="1" class="danger">B 中止</button></div>
+   <div class="pad" title="转向" data-stick="yaw"><b>转向</b><i></i></div>
+  </div><p id="velocity"></p>
+ </article>
+ <article class="page" id="sim" hidden><h3>仿真注入 <span class="pill accent">仅本机</span></h3>
+  <p>定位和姿态随计划变化。可手动中断单路输入，观察健康监控、行为树和控制器的响应。</p>
+  <div id="toggles"></div><div id="lock" class="buttons"></div><p id="simResult" class="result"></p>
+ </article>
+ <article class="log"><h3>事件记录 <select id="filter" aria-label="筛选事件"><option value="">所有事件</option><option>模式</option><option>TX</option><option>RX</option><option>请求</option><option>结果</option><option>控制</option></select></h3><div id="events"></div></article>
+ </div>
+</main>
+</body></html>

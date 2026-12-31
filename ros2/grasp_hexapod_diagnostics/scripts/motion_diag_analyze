@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+import os
+
+# Keep console diagnostics from storage plugins off the JSON stream.
+os.environ["RCUTILS_LOGGING_USE_STDOUT"] = "0"
+
+from grasp_hexapod_diagnostics.analyze import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

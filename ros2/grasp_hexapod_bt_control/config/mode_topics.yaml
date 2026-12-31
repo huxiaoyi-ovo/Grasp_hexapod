@@ -1,0 +1,42 @@
+# Relative names. Both leg lists follow lb, lf, lm, rb, rf, rm.
+shared:
+  joint_feedback:
+  - lb_pos
+  - lf_pos
+  - lm_pos
+  - rb_pos
+  - rf_pos
+  - rm_pos
+  joint_command:
+  - lb_des
+  - lf_des
+  - lm_des
+  - rb_des
+  - rf_des
+  - rm_des
+  imu: grasp_hexapod/imu
+  base_pose: grasp_hexapod/navigation/base_pose
+  xiaolan_pose: grasp_hexapod/navigation/xiaolan_pose
+  pv_boundary: grasp_hexapod/navigation/pv_boundary
+  landing_confirmed: grasp_hexapod/landing_confirmed
+services:
+  switch_mode: grasp_hexapod/switch_mode
+  gripper_act: grasp_hexapod/gripper_act
+bt:
+  hold_motion: grasp_hexapod/hold_motion
+  mode_status: grasp_hexapod/mode_status
+walk:
+  cmd_vel: cmd_vel
+spin_search:
+  target: xiaolan/target
+  perception_status: xiaolan/perception_status
+approach:
+  target: xiaolan/target
+  perception_status: xiaolan/perception_status
+  tag_detections: xiaolan/tag_detections
+dock:
+  lock_confirmed: grasp_hexapod/dock/lock_confirmed
+  dock_image_topic: dock_camera/image_raw
+  dock_camera_info_topic: dock_camera/camera_info
+remote:
+  joy: joy

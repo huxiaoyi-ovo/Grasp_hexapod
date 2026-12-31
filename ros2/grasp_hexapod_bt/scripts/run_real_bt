@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+from grasp_hexapod_bt.run_real_bt import main
+
+if __name__ == "__main__":
+    main()

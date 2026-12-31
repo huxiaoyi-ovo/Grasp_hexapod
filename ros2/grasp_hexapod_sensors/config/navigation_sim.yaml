@@ -1,0 +1,22 @@
+# Synthetic geometry for isolated message tests only.
+simulation_only: true
+installation_calibrated: true
+panel_frame: pv_map
+panel_origin_geodetic_deg_m: [30, 118, 10]
+panel_yaw_from_east_deg: 0
+enu_from_imu_reference_rpy_deg: [0, 0, 0]
+imu_from_base_rpy_deg: [0, 0, 0]
+robot_rtk_antenna_in_base_m: [0, 0, 0]
+panel_from_xiaolan_rpy_deg: [0, 0, 0]
+xiaolan_rtk_antenna_in_xiaolan_m: [0, 0, 0]
+pv_boundary_xy_m: [[-3, -3], [3, -3], [3, 3], [-3, 3]]
+max_fix_age_s: 0.5
+max_fix_skew_s: 0.2
+max_imu_age_s: 0.2
+max_sensor_skew_s: 0.2
+max_horizontal_std_m: 0.05
+require_known_covariance: true
+require_gbas_fix: true
+max_imu_orientation_std_deg: 5.0
+require_known_imu_orientation_covariance: true
+publish_rate_hz: 10.0

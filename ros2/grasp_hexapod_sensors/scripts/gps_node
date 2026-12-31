@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+from grasp_hexapod_sensors.common import run
+from grasp_hexapod_sensors.serial_nodes import GpsNode
+
+if __name__ == "__main__":
+    run(GpsNode)

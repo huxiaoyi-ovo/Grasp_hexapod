@@ -1,0 +1,23 @@
+# Relative names and original per-stream freshness and rate requirements.
+sensors:
+  imu:
+    grasp_hexapod/imu: {max_age: 0.2, min_freq: 30.0}
+  gps:
+    fix: {max_age: 1.0, min_freq: 1.0}
+  rtk:
+    grasp_hexapod/navigation/base_pose: {max_age: 0.5}
+    grasp_hexapod/navigation/xiaolan_pose: {max_age: 0.5}
+    grasp_hexapod/navigation/pv_boundary: {max_age: 0.5}
+  servo:
+    lf_pos: {max_age: 0.5, min_freq: 10.0}
+    lm_pos: {max_age: 0.5, min_freq: 10.0}
+    lb_pos: {max_age: 0.5, min_freq: 10.0}
+    rf_pos: {max_age: 0.5, min_freq: 10.0}
+    rm_pos: {max_age: 0.5, min_freq: 10.0}
+    rb_pos: {max_age: 0.5, min_freq: 10.0}
+  mono:
+    dock_camera/image_raw: {max_age: 0.5, min_freq: 5.0}
+    dock_camera/camera_info: {max_age: 0.5, min_freq: 5.0}
+  stereo:
+    enabled: false
+    grasp_hexapod/stereo_ok: {max_age: 1.0}

@@ -1,0 +1,2 @@
+py_trees==2.2.3
+pyserial==3.5

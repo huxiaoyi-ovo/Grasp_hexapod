@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+if __name__ == '__main__':
+    import os
+    import platform
+    import sys
+
+    arm_linux = sys.platform == 'linux' and platform.machine() == 'aarch64'
+    if arm_linux:
+        os.environ.setdefault('OPENCV_THREAD_POOL_ACTIVE_WAIT_WORKER', '0')
+        os.environ.setdefault('OPENCV_THREAD_POOL_ACTIVE_WAIT_MAIN', '0')
+
+    import cv2
+    from xiaolan_ros.runtime import run_node
+    from xiaolan_ros.tag import Tag
+
+    if arm_linux and cv2.getNumThreads() > 2:
+        cv2.setNumThreads(2)
+    run_node(Tag)

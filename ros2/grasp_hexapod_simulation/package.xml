@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>grasp_hexapod_simulation</name>
+  <version>0.1.0</version>
+  <description>Isolated ROS 2 hexapod Gazebo simulation and Isaac Gym trace playback.</description>
+  <maintainer email="artrc@todo.todo">artrc</maintainer>
+  <license>BSD-3-Clause</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <depend>grasp_hexapod_control</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>grasp_hexapod_description</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <!-- Gazebo Harmonic with Python Transport 13/Msgs 10, numpy, scipy and RViz are optional launch dependencies. -->
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>ros2launch</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

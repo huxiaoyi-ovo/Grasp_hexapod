@@ -35,9 +35,11 @@ Use `test` as the integration branch. Create feature branches from and target PR
 
 ## Conversation Handoff
 
-- `HANDOFF.md` is the transient cross-conversation state. A new session MUST read it after `AGENTS.md` and `PROJECT_MEMORY.md`; before handoff, update it. It never overrides safety rules or stable facts.
+- Read `PROJECT_MEMORY.md` for stable facts and `HANDOFF.md` if present. The latter is local and may be absent on a fresh checkout. Check the latest relevant entry in `CLAUDE_HANDOFF.md` when resuming work across tools. Record open work locally at handoff. Historical status never overrides safety rules, stable facts or the checked-out code.
 
 ## Climbing Preview Source of Truth
+
+Resolve the selected plan from the launch file and any overrides before mapping a stage ID. For the front mission, check `climb_config_file` in `src/grasp_hexapod_bt_control/launch/full_mission.launch` and read `CLIMB_FRONT_SOP.md`. The table below describes only `src/grasp_hexapod_control/config/climb_compact.json`. Do not transfer stage numbers, preview results or clearances between routes. A launch selection never authorizes hardware use.
 
 | ID | Runtime stage | Required action |
 | --- | --- | --- |
@@ -69,7 +71,7 @@ Use `test` as the integration branch. Create feature branches from and target PR
 | C26 | `LB_LF_DOCK_TRANSFER` | Transfer LB/LF and dock the body to the final pose. |
 | C27 | `STAND_FINAL_HOLD` | Hold the final stand. |
 
-Active SHA `5f8edbc7ba46e5776e800cdfb7b786234ea50e844cf617aaf20e6bbd5489fcce`; the 27-stage plan retains the eight critical left-transfer stages and merges five bounded swing/body blocks with nonzero internal Hermite reference velocity. C2 uses the approved 20 mm lower third RM base knot and 1.70 s crossing; C20--C22 retain the no-dip LM level-and-lift contract. Nominal and `.75` friction/`.10 s` RM-delay GPU previews pass all five gates. Simulation diagnostics only. The shipped `climb_compact.json` bytes hash to `dc4eff1308e99369e815dc754037fc3fd11e0657297adb3fb6dc738ed600c711` because they add the historical top-level `front_v1_receipt` key; its stages are identical to `5f8edbc`, and the key is not read at runtime.
+Historical trajectory reference `5f8edbc7ba46e5776e800cdfb7b786234ea50e844cf617aaf20e6bbd5489fcce`; the 27-stage plan retains the eight critical left-transfer stages and merges five bounded swing/body blocks with nonzero internal Hermite reference velocity. C2 uses the approved 20 mm lower third RM base knot and 1.70 s crossing; C20--C22 retain the no-dip LM level-and-lift contract. Nominal and `.75` friction/`.10 s` RM-delay GPU previews pass all five gates. Simulation diagnostics only. The shipped `climb_compact.json` bytes hash to `dc4eff1308e99369e815dc754037fc3fd11e0657297adb3fb6dc738ed600c711` because they add the historical top-level `front_v1_receipt` key; its stages are identical to `5f8edbc`, and the key is not read at runtime.
 
 ## Climbing Change and Preview Protocol
 
@@ -147,22 +149,6 @@ Active SHA `5f8edbc7ba46e5776e800cdfb7b786234ea50e844cf617aaf20e6bbd5489fcce`; t
 - Prefer the smallest sufficient implementation: direct readable flow, no premature abstraction, configuration layers, boilerplate validation, or broad defensive exception handling. Add checks/structure only when preventing plausible interface, resource, joint-index, frame, unit, or unsafe-control failure. Keep strictness for kinematics, frames, units, indexing, and control semantics.
 - DO NOT add `try`/`finally`, wrappers, factories, or generalized utilities by habit; require a concrete repeated responsibility or clear near-term dependency.
 
-## Active Compact Curve (2026-09-08)
+## Compact preview evidence
 
-The executable compact plan is 27 stages (`C1`--`C27`), SHA
-`5f8edbc7ba46e5776e800cdfb7b786234ea50e844cf617aaf20e6bbd5489fcce`. It merges RB/body, LM/RM pre-advance, LM/body while RM remains fixed,
-RM/body reposition, and LB/LF/body dock; the eight left-transfer stages remain
-byte-identical to the 68f baseline. C2/C8 and tail air knots retain the
-verified 5 mm lower clearance geometry; C2 separately lowers its third RM base knot 20 mm. C21/C22 share the approved world-frame
-air velocity; C23 remains an ordinary landing with existing persistence and
-checkpoint gates. Curve reference velocity is not measured loaded-servo
-velocity; CPU/CAD and GPU preview results remain simulation diagnostics only,
-never hardware authorization.
-
-## LM 调平同步抬脚（当前）
-
-当前默认 SHA `f8da102282bffef261bfa0a2fe94b07558121f6c4bb38bc97c1c8c1c3061440f` 从冻结 6761 派生。C20 固定足短 x 预载 `.5 s`，保持 `z=.226 m`、roll `.16 rad`；C21 在 LM 抬起首 `1.2 s` 调平到 roll `0`，高度不降，随后保留 `.45 s`；C22 接回原终点，C23 之后和终态冻结。CPU 局部、generic、DOCK 路径诊断与名义/stress GPU 证据在 `src/docs/evidence/climb_lm_level_20260909/`；均不授权硬件。
-
-## C2 RM 提速（当前）
-
-当前默认 SHA `5f8edbc7ba46e5776e800cdfb7b786234ea50e844cf617aaf20e6bbd5489fcce` 只将 C2 第三个 RM active-base knot 降 `20 mm` 并将第二段 `2.10 -> 1.70 s`，其余阶段与运行控制冻结。120/30 Hz DLS 和 9 点局部 visual CAD 通过；一处 crossing 中点无 STL XY 投影，保留 `null` 而非净空结论。名义与 stress GPU 均通过五门。证据位于 `src/docs/evidence/climb_c2_speed_20260909/`，均不授权硬件。
+Use `src/docs/evidence/climb_lm_level_20260909/` for the C20–C22 leveling change and `src/docs/evidence/climb_c2_speed_20260909/` for the later C2 change. The earlier LM revision is historical. Its C21/C22 air velocity is a reference, not measured servo velocity. The C2 crossing sample with no STL XY projection remains unknown. Neither preview authorizes hardware use.
